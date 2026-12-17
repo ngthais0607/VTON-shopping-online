@@ -7,7 +7,7 @@ import { toast } from "sonner";
 
 import { apiDelete, apiGet, apiGetBlob, apiUpload } from "@/lib/api";
 import { useSession } from "@/hooks/use-session";
-import type { VtonEligibility, VtonQuota, VtonTask, VtonTaskPage } from "@/lib/types";
+import type { VtonQuota, VtonTask, VtonTaskPage } from "@/lib/types";
 import {
   VTON_MAX_PHOTO_BYTES,
   VTON_POLL_INTERVAL_MS,
@@ -28,7 +28,6 @@ interface TryOnModalProps {
   imageId?: string;
   /** Photo being tried on, shown so shoppers can see which look they picked. */
   imageUrl?: string;
-  eligibility: VtonEligibility;
 }
 
 type Phase = "form" | "working" | "done" | "failed";
@@ -41,7 +40,6 @@ export function TryOnModal({
   variantId,
   imageId,
   imageUrl,
-  eligibility,
 }: TryOnModalProps) {
   const { user, isLoading: sessionLoading } = useSession();
   const [phase, setPhase] = useState<Phase>("form");
@@ -366,7 +364,6 @@ export function TryOnModal({
 
   if (!isOpen) return null;
 
-  const isDemo = eligibility.engine === "mock";
   const outOfQuota = quota !== null && quota.remaining <= 0;
 
   return (
@@ -401,16 +398,6 @@ export function TryOnModal({
             {imageUrl && <span className="block text-xs text-slate-400">Trying on the photo you selected</span>}
           </p>
         </div>
-
-        {isDemo && (
-          <div className="mb-4 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>
-              Demo mode: the result is a simple overlay for illustration, not a real AI try-on. The image is
-              stamped &quot;DEMO PREVIEW&quot;.
-            </span>
-          </div>
-        )}
 
         {!sessionLoading && !user ? (
           <div className="rounded-2xl bg-slate-50 p-6 text-center">
@@ -475,11 +462,9 @@ export function TryOnModal({
 
             {photoWarning && !error && <p className="text-xs font-medium text-amber-700">{photoWarning}</p>}
             {error && <p role="alert" className="text-sm font-medium text-rose-600">{error}</p>}
-            {!isDemo && (
-              <p className="text-xs text-slate-500">
-                Real AI try-on can take several minutes. You can close this window and come back; your result will be waiting here.
-              </p>
-            )}
+            <p className="text-xs text-slate-500">
+              Real AI try-on can take several minutes. You can close this window and come back; your result will be waiting here.
+            </p>
 
             {history.length > 0 && (
               <div>
@@ -534,9 +519,7 @@ export function TryOnModal({
               </p>
             )}
             <p className="text-xs text-slate-500">
-              {isDemo
-                ? "This usually takes a few seconds."
-                : "This can take several minutes. You can close this window and reopen Virtual try-on later; your result will be waiting."}
+              This can take several minutes. You can close this window and reopen Virtual try-on later; your result will be waiting.
             </p>
           </div>
         ) : phase === "done" ? (

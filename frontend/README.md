@@ -2,15 +2,15 @@
 
 The storefront and the admin dashboard use the Next.js App Router, React, TypeScript, and Tailwind CSS. Axios calls the API; SWR manages data in the browser.
 
-[Main README](../README.md) · [Backend](../backend/README.md) · [Design references](../docs/design-review/README.md)
+[Main README](../README.md) · [Backend](../backend/README.md)
 
 ## Run for development
 
-You need Node.js 22, pnpm 10.33.4, and a running TrueLook API. The quickest way is to keep the backend in Docker. From the repository root, prepare `.env` as described in the [quickstart](../README.md#quickstart), then run:
+You need Node.js 22, pnpm 10.33.4, and a running TrueLook API. The quickest way is to keep the backend in Docker. From the repository root, prepare `.env` as described in the [quickstart](../README.md#getting-started--installation), then run:
 
 ```powershell
 docker compose stop frontend
-docker compose up --build -d --wait api arq_worker vton_worker
+docker compose up --build -d --wait api arq_worker
 Set-Location frontend
 if (-not (Test-Path .env.local)) { Copy-Item .env.example .env.local }
 pnpm install --frozen-lockfile

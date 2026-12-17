@@ -36,6 +36,7 @@ from app.features.vton.schemas import (
 )
 from app.integrations.queue import TaskQueue
 from app.integrations.storage import ProductStorage
+from app.integrations.vton_engine import ENGINE_NAME
 
 logger = logging.getLogger(__name__)
 
@@ -107,7 +108,7 @@ def get_eligibility(
         return VtonEligibilityResponse(
             eligible=False,
             reason="vton_disabled",
-            engine=settings.vton_engine,
+            engine=ENGINE_NAME,
             daily_quota=settings.vton_daily_quota,
         )
     _, cloth_type, garment, reason = _eligibility_for(
@@ -117,7 +118,7 @@ def get_eligibility(
         eligible=garment is not None,
         cloth_type=cloth_type,
         reason=reason,
-        engine=settings.vton_engine,
+        engine=ENGINE_NAME,
         daily_quota=settings.vton_daily_quota,
     )
 
@@ -306,7 +307,7 @@ async def create_task(
         variant_id=variant_id,
         cloth_type=cloth_type,
         status="queued",
-        engine=settings.vton_engine,
+        engine=ENGINE_NAME,
         person_object=person_object,
         garment_object=garment.object_name,
         idempotency_key=idempotency_key or None,

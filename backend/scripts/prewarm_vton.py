@@ -1,6 +1,6 @@
 """Pre-generate try-on results for demo pairs so the demo works offline.
 
-Run while online (with the API engine configured), from the backend directory:
+Run while online (it calls the FASHN app), from the backend directory:
 
     python -m scripts.prewarm_vton --person demo/men.jpg --product-id 3 [--product-id 4]
 
@@ -19,6 +19,7 @@ from app.core.config import get_settings
 from app.core.database import SessionLocal
 from app.features import models_registry  # noqa: F401
 from app.features.vton import service
+from app.features.vton.mapping import garment_photo_type
 from app.integrations.storage import MinioProductStorage
 from app.integrations.vton_engine import CachedVtonEngine, create_vton_engine
 
@@ -42,7 +43,9 @@ async def main(person_path: Path, product_ids: list[int]) -> int:
                 failures += 1
                 continue
             garment_bytes = storage.get(garment.object_name)
-            await engine.run(person, garment_bytes, cloth_type)
+            await engine.run(
+                person, garment_bytes, cloth_type, garment_photo_type(garment.kind)
+            )
             print(f"product {product_id}: cached")
     return 1 if failures else 0
 

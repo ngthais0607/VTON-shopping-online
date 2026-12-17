@@ -24,7 +24,6 @@ vi.mock("@/hooks/use-session", () => ({
 }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
-const eligibility = { eligible: true, cloth_type: "upper" as const, engine: "mock" as const, daily_quota: 10 };
 const baseProps = {
   isOpen: true,
   onClose: vi.fn(),
@@ -32,11 +31,10 @@ const baseProps = {
   productName: "Basic Tee",
   variantId: 9,
   imageId: "img-77",
-  eligibility,
 };
 const doneTask = {
   id: "t1", product_id: 5, variant_id: 9, cloth_type: "upper", status: "succeeded" as const,
-  engine: "mock" as const, error_code: null, has_result: true, has_person_image: true,
+  engine: "fashn-v1.5", error_code: null, has_result: true, has_person_image: true,
   created_at: "2026-01-01T00:00:00Z", finished_at: "2026-01-01T00:00:05Z",
 };
 
@@ -77,8 +75,8 @@ describe("TryOnModal guidance", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("sets expectations for the real engine", () => {
-    render(<TryOnModal {...baseProps} eligibility={{ ...eligibility, engine: "lab" }} />);
+  it("sets expectations about waiting time", () => {
+    render(<TryOnModal {...baseProps} />);
     expect(screen.getByText(/can take several minutes/)).toBeInTheDocument();
   });
 });
@@ -109,9 +107,8 @@ describe("TryOnModal", () => {
     expect(await screen.findByAltText("Try-on result")).toBeInTheDocument();
   });
 
-  it("flags demo mode and blocks submit until photo and consent are given", async () => {
+  it("blocks submit until photo and consent are given", async () => {
     render(<TryOnModal {...baseProps} />);
-    expect(screen.getByText(/Demo mode/)).toBeInTheDocument();
     const submit = screen.getByRole("button", { name: "Try it on" });
     expect(submit).toBeDisabled();
     pickPhoto();

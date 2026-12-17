@@ -27,7 +27,7 @@ async def startup(ctx: dict) -> None:
     if settings.vton_result_cache:
         engine = CachedVtonEngine(engine, ctx["storage"])
     ctx["engine"] = engine
-    logger.info("VTON worker ready engine=%s", settings.vton_engine)
+    logger.info("VTON worker ready engine=%s", engine.name)
 
 
 async def process_vton_task(ctx: dict, task_id: str) -> str:

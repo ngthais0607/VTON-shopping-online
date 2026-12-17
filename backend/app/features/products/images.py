@@ -50,6 +50,7 @@ SUPPORTED_IMAGE_FORMATS = {
 
 VALID_IMAGE_KINDS = {
     "model_photo",
+    "on_model",
     "flat_lay",
     "detail",
     "size_chart",

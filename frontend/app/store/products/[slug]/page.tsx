@@ -748,7 +748,6 @@ export default function ProductDetailPage() {
           variantId={selectedVariant?.id}
           imageId={tryOnImageId}
           imageUrl={galleryImages[activeImageIndex]?.url}
-          eligibility={tryOn}
         />
       )}
 

@@ -16,7 +16,7 @@ export interface ProductVariant {
 }
 
 /** Mirrors backend VALID_IMAGE_KINDS (features/products/images.py). */
-export const PRODUCT_IMAGE_KINDS = ["model_photo", "flat_lay", "detail", "size_chart", "catalog", "vton_garment"] as const;
+export const PRODUCT_IMAGE_KINDS = ["model_photo", "on_model", "flat_lay", "detail", "size_chart", "catalog", "vton_garment"] as const;
 export type ProductImageKind = (typeof PRODUCT_IMAGE_KINDS)[number];
 
 export interface ProductImage {
@@ -380,7 +380,7 @@ export interface VtonEligibility {
   eligible: boolean;
   cloth_type?: "upper" | "lower" | "overall" | null;
   reason?: string | null;
-  engine: "mock" | "lab";
+  engine: string;
   daily_quota: number;
 }
 
@@ -397,7 +397,7 @@ export interface VtonTask {
   variant_id: number | null;
   cloth_type: string;
   status: VtonStatus;
-  engine: "mock" | "lab";
+  engine: string;
   error_code: string | null;
   has_result: boolean;
   has_person_image: boolean;

@@ -13,9 +13,10 @@ from app.features.products.model import ProductImage
 from app.features.vton import service
 from app.features.vton.mapping import cloth_type_for_category, pick_garment_image
 from app.features.vton.model import VtonTask
-from app.integrations.vton_engine import MockVtonEngine, VtonEngineError
+from app.integrations.vton_engine import VtonEngineError, cache_key
 from app.jobs import vton as vton_jobs
 from tests.factories import make_product
+from tests.fake_engine import FakeVtonEngine
 
 
 def png_bytes(size=(512, 768), color=(120, 140, 160)) -> bytes:
@@ -101,6 +102,8 @@ def tee(db_session, product_storage):
 def _post(client, tee, **overrides):
     data = {"product_id": str(tee.product.id), "variant_id": str(tee.variant.id)}
     data["consent"] = overrides.pop("consent", "true")
+    if "image_id" in overrides:
+        data["image_id"] = overrides.pop("image_id")
     files = {
         "person_image": (
             overrides.pop("filename", "me.png"),
@@ -373,14 +376,14 @@ def _run_job(db_session, product_storage, task_id, engine=None):
         vton_jobs.process_vton_task(
             db_session,
             product_storage,
-            engine or MockVtonEngine(),
+            engine or FakeVtonEngine(),
             get_settings(),
             task_id,
         )
     )
 
 
-def test_full_flow_with_mock_engine_and_private_download(
+def test_full_flow_and_private_download(
     client, db_session, mock_user_auth, queue, product_storage, tee
 ):
     task_id = _post(client, tee).json()["id"]
@@ -581,16 +584,6 @@ def test_retention_purges_old_finished_tasks(
     assert task.purged_at is not None
 
 
-def test_mock_engine_output_is_visibly_labelled_demo():
-    async def run():
-        return await MockVtonEngine().run(png_bytes(), garment_png(), "upper")
-
-    image = Image.open(BytesIO(asyncio.run(run())))
-    assert image.size == (768, 1024)
-    # Banner strip at the bottom is dark slate, never the person photo.
-    assert sum(image.getpixel((400, 1010))[:3]) < 200
-
-
 def test_default_timeouts_allow_long_generation_and_stay_consistent():
     settings = get_settings()
     assert settings.vton_service_timeout_seconds >= 3600
@@ -629,3 +622,38 @@ def test_vton_worker_alone_can_configure_all_mappers():
         env={**os.environ},
     )
     assert result.returncode == 0, result.stderr[-800:]
+
+
+@pytest.mark.parametrize(
+    ("kind", "photo_type"),
+    [
+        ("on_model", "model"),
+        ("flat_lay", "flat-lay"),
+        ("vton_garment", "flat-lay"),
+        # The admin uploader's default label: in practice these are garment-only.
+        ("model_photo", "flat-lay"),
+    ],
+)
+def test_the_model_is_told_whether_someone_is_wearing_the_garment(
+    client, db_session, mock_user_auth, queue, product_storage, tee, kind, photo_type
+):
+    db_session.get(ProductImage, "img-tee-do").kind = kind
+    db_session.commit()
+    seen = []
+
+    class Recording(FakeVtonEngine):
+        async def run(self, person, garment, cloth_type, garment_photo_type="flat-lay"):
+            seen.append(garment_photo_type)
+            return await super().run(person, garment, cloth_type)
+
+    task_id = _post(client, tee, image_id="img-tee-do").json()["id"]
+
+    assert _run_job(db_session, product_storage, task_id, Recording()) == "succeeded"
+    assert seen == [photo_type]
+
+
+def test_cached_results_are_separate_for_each_photo_type():
+    flat = cache_key(b"p", b"g", "upper", "e")
+
+    assert cache_key(b"p", b"g", "upper", "e", "flat-lay") == flat
+    assert cache_key(b"p", b"g", "upper", "e", "model") != flat

@@ -1,4 +1,4 @@
-"""Explicit catalog -> CatVTON mapping. Anything not listed is unsupported."""
+"""Explicit catalog -> garment type mapping. Anything not listed is unsupported."""
 
 from pathlib import PurePosixPath
 
@@ -34,6 +34,15 @@ PARENT_CLOTH_TYPES: dict[str, str] = {
 
 GARMENT_KINDS = ("vton_garment", "flat_lay", "catalog")
 RASTER_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
+
+
+def garment_photo_type(image_kind: str | None) -> str:
+    """What the try-on model is told about the garment picture.
+
+    Only "on_model" counts: "model_photo" is the admin uploader's default label
+    and is used for garment-only shots too.
+    """
+    return "model" if image_kind == "on_model" else "flat-lay"
 
 
 def cloth_type_for_category(category) -> str | None:

@@ -168,3 +168,9 @@ it('uploads several selected files one after another', async () => {
   });
   await waitFor(() => expect(upload).toHaveBeenCalledTimes(2));
 });
+
+it('lets the admin mark a photo of someone wearing the garment', () => {
+  render(<AdminProductImages productId={7} images={[]} onImagesChange={() => {}} onUploadSuccess={() => {}} />);
+
+  expect(screen.getByRole('option', { name: /worn by a model/i })).toHaveProperty('value', 'on_model');
+});

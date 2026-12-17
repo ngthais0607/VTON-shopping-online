@@ -6,7 +6,6 @@ therefore marks a latent bug (see docs / fix plan), not a broken test.
 """
 
 import asyncio
-import threading
 from datetime import timedelta
 from io import BytesIO
 
@@ -18,11 +17,11 @@ from app.features.vton import service
 from app.features.vton.model import VtonTask
 from app.integrations.vton_engine import (
     CachedVtonEngine,
-    MockVtonEngine,
     VtonEngineError,
     cache_key,
 )
 from app.jobs import vton as vton_jobs
+from tests.fake_engine import FakeVtonEngine
 from tests.test_vton import (  # noqa: F401  (fixtures re-exported for pytest)
     _post,
     _reset_limiter,
@@ -256,27 +255,12 @@ def test_cache_key_depends_on_engine_name():
             return b""
 
     person, garment = png_bytes(), garment_png()
-    for name in ("mock", "fashn"):
+    for name in ("fake", "fashn-v1.5"):
         asyncio.run(
             CachedVtonEngine(Named(name), Store()).run(person, garment, "upper")
         )
     assert keys[0] != keys[1], (
-        "same cache key for mock and fashn: a mock result can be served as a real one"
-    )
-
-
-# --- 8. hung engine keeps the registry lock ----------------------------------------
-
-
-def test_registry_lock_wait_is_bounded():
-    import inspect
-
-    from app.features.vton_lab import service as lab
-
-    code = inspect.getsource(lab.EngineRegistry.run)
-    assert "timeout" in code, (
-        "EngineRegistry.run waits on the global lock with no timeout: one hung "
-        "generate() blocks every later request"
+        "same cache key for two engines: one result can be served as another's"
     )
 
 
@@ -349,9 +333,9 @@ def test_duplicate_job_delivery_runs_engine_once(
     class Counting:
         name = "x"
 
-        async def run(self, person, garment, cloth_type):
+        async def run(self, person, garment, cloth_type, *_):
             calls.append(1)
-            return await MockVtonEngine().run(person, garment, cloth_type)
+            return await FakeVtonEngine().run(person, garment, cloth_type)
 
     task_id = _post(client, tee).json()["id"]
     assert _run_job(db_session, product_storage, task_id, Counting()) == "succeeded"
@@ -386,8 +370,8 @@ def test_late_success_does_not_overwrite_a_cancelled_task(
     class SlowThenDelete:
         name = "x"
 
-        async def run(self, person, garment, cloth_type):
-            out = await MockVtonEngine().run(person, garment, cloth_type)
+        async def run(self, person, garment, cloth_type, *_):
+            out = await FakeVtonEngine().run(person, garment, cloth_type)
             # purge happens here, in the middle of processing
             task = db_session.get(VtonTask, task_id)
             task.person_object = None
@@ -458,67 +442,6 @@ def test_cache_storage_failure_falls_back_to_compute(product_storage):
         def get(self, _):
             raise ConnectionError("down")
 
-    engine = CachedVtonEngine(MockVtonEngine(), Down())
+    engine = CachedVtonEngine(FakeVtonEngine(), Down())
     out = asyncio.run(engine.run(png_bytes(), garment_png(), "upper"))
     assert Image.open(BytesIO(out)).size == (768, 1024)
-
-
-# --- 13. mock engine on hostile garments ----------------------------------------------------
-
-
-def test_mock_engine_rejects_blank_garment():
-    blank = BytesIO()
-    Image.new("RGB", (300, 300), (255, 255, 255)).save(blank, format="PNG")
-    with pytest.raises(VtonEngineError) as info:
-        asyncio.run(MockVtonEngine().run(png_bytes(), blank.getvalue(), "upper"))
-    assert info.value.code == "invalid_input" and not info.value.retryable
-
-
-def test_mock_engine_full_frame_garment_is_not_treated_as_empty():
-    """A garment photographed on a coloured background that fills the frame."""
-    img = Image.new("RGB", (300, 300), (30, 30, 200))
-    out = BytesIO()
-    img.save(out, format="PNG")
-    try:
-        asyncio.run(MockVtonEngine().run(png_bytes(), out.getvalue(), "upper"))
-    except VtonEngineError as error:
-        pytest.fail(
-            f"solid-colour garment photo rejected as '{error.code}' "
-            "(floodfill from corner erases it)"
-        )
-
-
-def test_mock_engine_garment_with_transparent_background():
-    img = Image.new("RGBA", (300, 300), (0, 0, 0, 0))
-    for x in range(60, 240):
-        for y in range(40, 260):
-            img.putpixel((x, y), (200, 20, 20, 255))
-    out = BytesIO()
-    img.save(out, format="PNG")
-    result = asyncio.run(MockVtonEngine().run(png_bytes(), out.getvalue(), "upper"))
-    assert Image.open(BytesIO(result)).size == (768, 1024)
-
-
-def test_mock_engine_garbage_input_is_permanent_invalid_input():
-    with pytest.raises(VtonEngineError) as info:
-        asyncio.run(MockVtonEngine().run(b"zzz", garment_png(), "upper"))
-    assert info.value.code == "invalid_input" and not info.value.retryable
-
-
-def test_mock_engine_handles_concurrent_runs():
-    async def many():
-        return await asyncio.gather(
-            *[
-                MockVtonEngine().run(png_bytes(), garment_png(), "upper")
-                for _ in range(4)
-            ]
-        )
-
-    results = asyncio.run(many())
-    assert len({len(r) for r in results}) == 1
-
-
-def test_threads_do_not_leak_after_runs():
-    before = threading.active_count()
-    asyncio.run(MockVtonEngine().run(png_bytes(), garment_png(), "lower"))
-    assert threading.active_count() - before <= 2

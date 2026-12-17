@@ -26,7 +26,8 @@ interface Props {
 }
 
 const KIND_LABELS: Record<ProductImageKind, string> = {
-  model_photo: "Model photo",
+  model_photo: "Product photo",
+  on_model: "Worn by a model (try-on takes the garment from it)",
   flat_lay: "Flat lay (garment only)",
   detail: "Detail",
   size_chart: "Size chart",
@@ -34,7 +35,7 @@ const KIND_LABELS: Record<ProductImageKind, string> = {
   vton_garment: "Try-on garment (hidden from gallery)",
 };
 
-const GENERAL_KINDS = PRODUCT_IMAGE_KINDS.filter(value => value === "model_photo" || value === "detail" || value === "size_chart");
+const GENERAL_KINDS = PRODUCT_IMAGE_KINDS.filter(value => value === "model_photo" || value === "on_model" || value === "detail" || value === "size_chart");
 
 export function AdminProductImages({ productId, productSlug, images = [], onImagesChange, onUploadSuccess, stagedFiles = [], onStagedFilesChange, onBusyChange, colors = [] }: Props) {
   const [kind, setKind] = useState<ProductImageKind>("model_photo");

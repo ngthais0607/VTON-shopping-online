@@ -64,8 +64,10 @@ class Settings(BaseSettings):
     demo_auto_pay_seconds: int = Field(default=0, ge=0)
 
     vton_enabled: bool = True
-    # "mock" renders a clearly watermarked CPU preview; "lab" uses the engine registry.
-    vton_engine: str = "mock"
+    # FASHN VTON v1.5 Gradio app: the public Space or your own server running it.
+    vton_fashn_url: str = "https://fashn-ai-fashn-vton-1-5.hf.space"
+    # Optional Hugging Face token: raises the daily ZeroGPU quota of the public Space.
+    vton_hf_token: str = ""
     # Generation time is not capped tightly: first runs download model weights and
     # CPU/low-end GPUs can take many minutes. The stale threshold below must stay
     # above this timeout so the recovery cron never fails a task still running.
@@ -77,11 +79,8 @@ class Settings(BaseSettings):
     vton_stale_processing_minutes: int = Field(default=75, ge=1)
     # Comma-separated cloth types offered to shoppers (upper, lower, overall).
     vton_cloth_types: str = "upper,lower,overall"
-    # Lab: JSON file describing extra try-on engines; empty = only built-in "mock".
     # Serve pre-generated (prewarmed) results by content hash; read-only at runtime.
     vton_result_cache: bool = True
-    vton_lab_engines_file: str = ""
-    vton_lab_default_engine: str = "mock"
 
     emails_enabled: bool = True
     emails_console_log: bool = True
@@ -100,14 +99,6 @@ class Settings(BaseSettings):
         endpoint = info.data.get("minio_endpoint", "localhost:9000")
         scheme = "https" if info.data.get("minio_secure", False) else "http"
         return f"{scheme}://{endpoint}"
-
-    @field_validator("vton_engine")
-    @classmethod
-    def validate_vton_engine(cls, value: str) -> str:
-        val = value.strip().lower()
-        if val not in {"mock", "lab"}:
-            raise ValueError("vton_engine must be 'mock' or 'lab'")
-        return val
 
     @field_validator("refresh_cookie_samesite")
     @classmethod

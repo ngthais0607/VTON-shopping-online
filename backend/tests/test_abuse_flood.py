@@ -18,7 +18,6 @@ from tests.rule_helpers import (
     make_product,
 )
 
-LAB = "/api/v1/vton-lab"
 STOCKED = [{"size": "M", "color_name": "Red", "stock_quantity": 5}]
 
 
@@ -357,44 +356,6 @@ def test_try_on_requires_login(client):
         ).status_code
         == 401
     )
-
-
-def test_a_customer_cannot_use_the_admin_lab(client, mock_user_auth):
-    assert client.get(f"{LAB}/engines").status_code in (401, 403)
-    files = {
-        "person": ("p.png", PNG_HEADER, "image/png"),
-        "garment": ("g.png", PNG_HEADER, "image/png"),
-    }
-    assert client.post(f"{LAB}/try-on", files=files).status_code in (401, 403)
-
-
-def test_the_lab_rejects_hostile_admin_input(client, mock_admin_auth):
-    junk = {
-        "person": ("p.png", b"not an image", "image/png"),
-        "garment": ("g.png", b"", "image/png"),
-    }
-    assert client.post(f"{LAB}/try-on", files=junk).status_code < 500
-    png = {
-        "person": ("p.png", PNG_HEADER, "image/png"),
-        "garment": ("g.png", PNG_HEADER, "image/png"),
-    }
-    for data in [
-        {"seed": "-1"},
-        {"seed": str(BIG)},
-        {"seed": "x"},
-        {"cloth_type": "x" * 10000},
-        {"engine": "../../x"},
-        {"cloth_type": "nope"},
-    ]:
-        assert client.post(f"{LAB}/try-on", files=png, data=data).status_code < 500, (
-            data
-        )
-
-
-def test_the_lab_refuses_oversized_uploads(client, mock_admin_auth):
-    big = ("p.png", PNG_HEADER + b"\x00" * (9 * 1024 * 1024), "image/png")
-    response = client.post(f"{LAB}/try-on", files={"person": big, "garment": big})
-    assert 400 <= response.status_code < 500
 
 
 # --------------------------------------------------------------------- authorisation abuse

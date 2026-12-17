@@ -11,7 +11,9 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.core.errors import ConflictError
+from app.features.products.model import ProductImage
 from app.features.vton import service
+from app.features.vton.mapping import garment_photo_type
 from app.features.vton.model import VtonTask
 from app.integrations.storage import ProductStorage
 from app.integrations.vton_engine import VtonEngine, VtonEngineError
@@ -105,6 +107,15 @@ async def process_vton_task(
         return "skipped"
     person_object, garment_object = task.person_object, task.garment_object
     cloth_type, attempts = task.cloth_type, task.attempts
+    photo_type = garment_photo_type(
+        db.query(ProductImage.kind)
+        .filter(
+            ProductImage.product_id == task.product_id,
+            ProductImage.object_name == garment_object,
+        )
+        .limit(1)
+        .scalar()
+    )
     created_at = task.created_at
 
     if not person_object:
@@ -124,7 +135,7 @@ async def process_vton_task(
         return "failed"
 
     try:
-        output = await engine.run(person, garment, cloth_type)
+        output = await engine.run(person, garment, cloth_type, photo_type)
     except VtonEngineError as error:
         # A service that is still starting (first run downloads model weights) is
         # not a failed attempt: wait for it, bounded by the stale threshold.

@@ -16,9 +16,9 @@ os.environ["MINIO_ACCESS_KEY"] = "test-minio-access-key"
 os.environ["MINIO_SECRET_KEY"] = "test-minio-secret-key"
 os.environ["MINIO_EXTERNAL_URL"] = ""
 # A developer's real try-on engine setup (backend/.env) must not leak into tests.
-os.environ["VTON_ENGINE"] = "mock"
-os.environ["VTON_LAB_ENGINES_FILE"] = ""
-os.environ["VTON_LAB_DEFAULT_ENGINE"] = "mock"
+# Never let a test reach the real try-on app.
+os.environ["VTON_FASHN_URL"] = "http://fashn.invalid/fashn-vton-1-5"
+os.environ["VTON_HF_TOKEN"] = ""
 os.environ["VIETQR_BANK_ID"] = "MB"
 os.environ["VIETQR_BANK_NAME"] = "MB Bank (Ngan hang Quan doi)"
 os.environ["DEMO_AUTO_PAY_SECONDS"] = (

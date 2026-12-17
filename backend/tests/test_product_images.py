@@ -871,3 +871,18 @@ def test_angle_slot_table_matches_the_frontend():
         for kind, order in re.findall(r'kind: "(\w+)", sortOrder: (\d+)', source)
     )
     assert declared == _ANGLE_SLOT_KINDS
+
+
+def test_upload_accepts_a_photo_of_someone_wearing_the_garment(
+    client, db_session, mock_admin_auth, product_storage
+):
+    product = persist_product(db_session)
+
+    response = client.post(
+        f"/api/v1/products/{product.id}/upload-image",
+        data={"kind": "on_model"},
+        files={"file": ("worn.png", VALID_PNG_BYTES, "image/png")},
+    )
+
+    assert response.status_code == 201, response.text
+    assert response.json()["kind"] == "on_model"

@@ -2,14 +2,14 @@
 
 FastAPI serves the API for the storefront and the admin dashboard. MariaDB stores products, variants, inventory, orders, and login sessions. MinIO stores images; Redis and ARQ run background jobs.
 
-[Main README](../README.md) · [Local environment](../docs/LOCAL_ENVIRONMENT.md) · [Virtual try-on](../docs/VTON.md)
+[Main README](../README.md) · [Running the project](../docs/CHAY_DU_AN.md) · [2D try-on](../docs/VTON_2D.md) · [3D try-on](../docs/VTON_3D.md)
 
 ## Run with Docker
 
-From the repository root, prepare `.env` as described in the [quickstart](../README.md#quickstart), then run:
+From the repository root, prepare `.env` as described in the [quickstart](../README.md#getting-started--installation), then run:
 
 ```powershell
-docker compose up --build -d --wait api arq_worker vton_worker
+docker compose up --build -d --wait api arq_worker
 docker compose exec api alembic current
 docker compose exec api python -m app.cli create-admin --email admin@your-domain.test --username shopadmin
 ```
@@ -38,7 +38,7 @@ In `backend/.env`, set `DATABASE_URL` to MariaDB at `localhost:3307`, `REDIS_URL
 .venv/Scripts/python.exe -m uvicorn app.main:app --reload --port 8000
 ```
 
-The native API only serves HTTP. To process email, VietQR order expiration, and try-on, run `docker compose up -d --wait arq_worker vton_worker` from the repository root. The workers read their configuration from the root `.env`; `REDIS_URL=memory://` is for tests or for running without a Redis queue.
+The native API only serves HTTP. To process email and VietQR order expiration, run `docker compose up -d --wait arq_worker` from the repository root; it reads the root `.env`. Try-on needs its own worker, which Compose does not provide: run `.venv/Scripts/python.exe -m arq app.vton_worker.WorkerSettings` from `backend`. `REDIS_URL=memory://` is for tests or for running without a Redis queue.
 
 ## Find the code
 
@@ -47,7 +47,7 @@ The native API only serves HTTP. To process email, VietQR order expiration, and 
 | [app/main.py](app/main.py) | Application setup, middleware, and router registration |
 | [app/features/](app/features/) | Routers, schemas, and business logic by feature |
 | [app/core/](app/core/) | Settings, database connection, authentication, and error handling |
-| [app/integrations/](app/integrations/) | MinIO, Redis, SMTP, VietQR, and CatVTON clients |
+| [app/integrations/](app/integrations/) | MinIO, Redis, SMTP, VietQR, and FASHN try-on clients |
 | [app/worker.py](app/worker.py) · [app/vton_worker.py](app/vton_worker.py) | Order and email queue, and the dedicated try-on queue |
 | [alembic/versions/](alembic/versions/) | Migration history |
 
