@@ -1,6 +1,6 @@
 # Migration và dữ liệu
 
-Nguồn chuẩn: `backend/alembic/versions/`. Head hiện tại: `f8a1b2c3d4e5`.
+Nguồn chuẩn: `backend/alembic/versions/`. Head hiện tại: `d2e3f4a5b6c7`.
 
 ## Chạy migration
 
@@ -24,6 +24,10 @@ Sao lưu trước khi đổi schema theo [DEMO_BACKUP.md](DEMO_BACKUP.md). Khôn
 | `d4e5f6a7b8c9` | Loại review trùng và thêm unique constraint |
 | `e6f7a8b9c0d1` | Ràng buộc reserved + sold không vượt stock; từ chối dữ liệu sai, không tự sửa |
 | `f8a1b2c3d4e5` | Refresh session riêng cho từng thiết bị |
+| `a7d3e1f9c2b4` | Bảng `vton_tasks` |
+| `b9c8d7e6f5a4` | Cờ bật/tắt thử đồ theo sản phẩm |
+| `c1d2e3f4a5b6` | Giá so sánh (compare-at) của sản phẩm |
+| `d2e3f4a5b6c7` | Mỗi người dùng chỉ một tác vụ thử đồ đang chạy |
 
 ## Giới hạn khi mở rộng
 

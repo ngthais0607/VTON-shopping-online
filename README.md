@@ -2,7 +2,7 @@
 
 A full-stack clothing shop with a customer storefront, an admin dashboard, a versioned FastAPI API, variant-based inventory, COD and VietQR checkout, MinIO product images, and ARQ background jobs.
 
-The current release focuses on a working commerce foundation. **Virtual try-on is not implemented yet.** VietQR supports QR generation and an application-specific payment webhook; automatic bank/provider integration is a separate step.
+The current release focuses on a working commerce foundation. Virtual try-on comes in two forms: [2D try-on](docs/VTON_2D.md) on the shopper's photo (FASHN VTON v1.5) and a [3D fit preview](docs/VTON_3D.md) built from body measurements. VietQR supports QR generation and an application-specific payment webhook; automatic bank/provider integration is a separate step.
 
 ## 📑 Table of Contents
 
@@ -152,7 +152,7 @@ Compose runs migrations before starting the API and worker. Confirm the schema v
 docker compose exec api alembic current
 ```
 
-The current head is `b9c8d7e6f5a4`. See the [migration guide](docs/MIGRATION_NOTES.md) for revision history and destructive rollback limits.
+The current head is `d2e3f4a5b6c7`. See the [migration guide](docs/MIGRATION_NOTES.md) for revision history and destructive rollback limits.
 
 For multiple stacks, consistently use a separate project name, such as `docker compose -p truelook-demo ...`, and distinct host ports. The existing developer demo may use storefront/API ports 13000/18000 and MinIO ports 19000/19001; these are not the defaults above.
 
@@ -351,16 +351,16 @@ docker compose exec arq_worker arq --check app.worker.WorkerSettings
 - Health reports database/Redis status; `storage=configured` is not a live MinIO availability check. Verify the worker and storage separately.
 - `docker compose down` retains volumes. Adding `--volumes` deletes that project's database and image data.
 
-See [backup and restore](docs/DEMO_BACKUP.md). SQL dumps do not include MinIO objects: back up product images separately, especially admin uploads. [Demo verification](docs/DEMO_VERIFICATION.md) and the [stability review](docs/reviews/2026-10-26-stability-review.md) record the scope and limits of previous checks.
+See [backup and restore](docs/DEMO_BACKUP.md). SQL dumps do not include MinIO objects: back up product images separately, especially admin uploads. [Demo verification](docs/DEMO_VERIFICATION.md) records the scope and limits of previous checks.
 
 <a id="current-limits--new-modules"></a>
 ## 🧩 Current Limits & New Modules
 
-Contact does not submit messages, wishlist is browser-only, and blog/careers/press pages are informational. Dynamic shipping rates, carrier integrations, coupons, automatic refunds, and VTON are not implemented. Load/p95 latency, GPU inference, and real SMTP delivery have not been benchmarked or certified.
+Contact does not submit messages, wishlist is browser-only, and blog/careers/press pages are informational. Dynamic shipping rates, carrier integrations, coupons, automatic refunds are not implemented. Load/p95 latency, GPU inference, and real SMTP delivery have not been benchmarked or certified.
 
 A new module should start as a feature slice with its own router, schemas, service, models, and Alembic revisions. Preserve `variant_id` contracts, order-item snapshots, and inventory invariants. Long-running work needs its own durable task states, retries/idempotency, recovery behavior, and worker/queue boundaries rather than sharing order-expiration work. User photos require private storage, ownership checks, and a retention/deletion policy; the public product-image path is not suitable.
 
-See the [VTON prerequisites](docs/VTON_READINESS.md). A stable release still requires environment-specific acceptance and recovery checks; green unit tests alone are not production certification.
+Virtual try-on is documented in [2D](docs/VTON_2D.md) and [3D](docs/VTON_3D.md). A stable release still requires environment-specific acceptance and recovery checks; green unit tests alone are not production certification.
 
 <a id="license"></a>
 ## 📄 License
