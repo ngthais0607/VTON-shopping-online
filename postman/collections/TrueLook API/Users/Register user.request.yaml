@@ -1,0 +1,14 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/users/register"
+method: POST
+body:
+  type: json
+  content: |-
+    {
+      "username": "postman_user",
+      "email": "postman_user@example.com",
+      "password": "{{password}}"
+    }
+auth:
+  type: noauth
+order: 1000

@@ -1,0 +1,13 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/orders/user/:user_id"
+method: GET
+queryParams:
+  - key: limit
+    value: "10"
+    disabled: true
+  - key: offset
+    value: ""
+    disabled: true
+pathVariables:
+  user_id: "{{user_id}}"
+order: 9000

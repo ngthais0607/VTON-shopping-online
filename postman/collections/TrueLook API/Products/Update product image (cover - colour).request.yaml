@@ -1,0 +1,15 @@
+$kind: http-request
+name: Update product image (cover / colour)
+url: "{{baseUrl}}/api/v1/products/:product_id/images/:image_id"
+method: PATCH
+pathVariables:
+  product_id: "{{product_id}}"
+  image_id: "{{image_id}}"
+body:
+  type: json
+  content: |-
+    {
+      "color_name": "string",
+      "is_primary": true
+    }
+order: 14000

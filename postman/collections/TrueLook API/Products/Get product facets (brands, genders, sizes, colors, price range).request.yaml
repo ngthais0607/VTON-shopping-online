@@ -1,0 +1,6 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/products/facets"
+method: GET
+auth:
+  type: noauth
+order: 4000

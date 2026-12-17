@@ -1,0 +1,6 @@
+$kind: http-request
+url: "{{baseUrl}}/"
+method: GET
+auth:
+  type: noauth
+order: 2000

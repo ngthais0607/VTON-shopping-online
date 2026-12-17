@@ -1,0 +1,8 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/orders/track/:public_code"
+method: GET
+pathVariables:
+  public_code: "{{public_code}}"
+auth:
+  type: noauth
+order: 10000

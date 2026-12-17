@@ -1,0 +1,18 @@
+$kind: collection
+description: ""
+variables:
+  product_id: "1"
+  category_id: "1"
+  variant_id: "1"
+  image_id: "1"
+  order_id: "1"
+  user_id: "1"
+  task_id: ""
+  public_code: ""
+  slug: ""
+auth:
+  - id: 7f22d3da-23a9-4b76-a034-f65ffe3f4239
+    type: bearer
+    name: bearer auth
+    credentials:
+      token: "{{token}}"

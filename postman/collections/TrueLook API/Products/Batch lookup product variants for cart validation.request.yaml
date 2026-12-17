@@ -1,0 +1,11 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/products/variants/lookup"
+method: GET
+queryParams:
+  - key: ids
+    value: ""
+    disabled: true
+  - key: skus
+    value: ""
+    disabled: true
+order: 3000

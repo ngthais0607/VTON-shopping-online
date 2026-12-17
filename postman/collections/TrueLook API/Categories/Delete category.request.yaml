@@ -1,0 +1,6 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/categories/:category_id"
+method: DELETE
+pathVariables:
+  category_id: "{{category_id}}"
+order: 6000

@@ -1,0 +1,32 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/products/:product_id/variants/bulk"
+method: POST
+pathVariables:
+  product_id: "{{product_id}}"
+body:
+  type: json
+  content: |-
+    {
+      "sizes": [
+        "string"
+      ],
+      "colors": [
+        {
+          "name": "string",
+          "hex": "string"
+        }
+      ],
+      "variants": [
+        {
+          "size": "string",
+          "color_name": "string",
+          "color_hex": "string",
+          "price": 100000,
+          "stock_quantity": 1,
+          "sku": "string"
+        }
+      ],
+      "default_stock": 1,
+      "default_price": 100000
+    }
+order: 1000

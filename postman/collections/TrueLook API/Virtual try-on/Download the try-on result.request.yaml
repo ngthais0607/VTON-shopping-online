@@ -1,0 +1,6 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/vton/tasks/:task_id/result"
+method: GET
+pathVariables:
+  task_id: "{{task_id}}"
+order: 8000

@@ -1,0 +1,14 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/variants/:variant_id/adjust-stock"
+method: POST
+pathVariables:
+  variant_id: "{{variant_id}}"
+body:
+  type: json
+  content: |-
+    {
+      "stock_quantity": 1,
+      "delta": 1,
+      "reason": "string"
+    }
+order: 4000

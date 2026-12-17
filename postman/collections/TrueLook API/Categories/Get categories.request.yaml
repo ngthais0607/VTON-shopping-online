@@ -1,0 +1,16 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/categories"
+method: GET
+queryParams:
+  - key: search
+    value: ""
+    disabled: true
+  - key: limit
+    value: "20"
+    disabled: true
+  - key: offset
+    value: ""
+    disabled: true
+auth:
+  type: noauth
+order: 2000

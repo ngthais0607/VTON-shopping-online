@@ -1,0 +1,34 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/products"
+method: POST
+body:
+  type: json
+  content: |-
+    {
+      "name": "string",
+      "slug": "string",
+      "price": 100000,
+      "compare_at_price": 100000,
+      "description": "string",
+      "category_id": 1,
+      "currency": "VND",
+      "is_active": false,
+      "vton_enabled": true,
+      "brand": "string",
+      "gender": "unisex",
+      "material": "string",
+      "fit": "string",
+      "care_instructions": "string",
+      "size_chart": {},
+      "variants": [
+        {
+          "size": "string",
+          "color_name": "string",
+          "color_hex": "string",
+          "price": 100000,
+          "stock_quantity": 1,
+          "sku": "string"
+        }
+      ]
+    }
+order: 1000

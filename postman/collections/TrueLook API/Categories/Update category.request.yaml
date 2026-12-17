@@ -1,0 +1,15 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/categories/:category_id"
+method: PATCH
+pathVariables:
+  category_id: "{{category_id}}"
+body:
+  type: json
+  content: |-
+    {
+      "name": "string",
+      "slug": "string",
+      "parent_id": 1,
+      "description": "string"
+    }
+order: 5000

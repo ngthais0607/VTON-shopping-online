@@ -1,0 +1,14 @@
+name: TrueLook Local
+values:
+  - key: baseUrl
+    value: 'http://localhost:8000'
+  - key: identifier
+    value: ''
+  - key: password
+    value: ''
+  - key: new_password
+    value: ''
+  - key: token
+    value: ''
+  - key: webhook_secret
+    value: ''

@@ -1,0 +1,15 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/products/:product_id/reviews"
+method: GET
+queryParams:
+  - key: limit
+    value: "10"
+    disabled: true
+  - key: offset
+    value: ""
+    disabled: true
+pathVariables:
+  product_id: "{{product_id}}"
+auth:
+  type: noauth
+order: 17000

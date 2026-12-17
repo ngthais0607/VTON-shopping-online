@@ -1,0 +1,24 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/vton/tasks"
+method: POST
+headers:
+  idempotency-key: "{{$guid}}"
+body:
+  type: formdata
+  content:
+    - type: file
+      key: person_image
+      src: []
+    - type: text
+      key: product_id
+      value: "1"
+    - type: text
+      key: variant_id
+      value: "1"
+    - type: text
+      key: image_id
+      value: string
+    - type: text
+      key: consent
+      value: "false"
+order: 3000

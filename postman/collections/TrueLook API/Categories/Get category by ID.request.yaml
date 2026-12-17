@@ -1,0 +1,8 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/categories/:category_id"
+method: GET
+pathVariables:
+  category_id: "{{category_id}}"
+auth:
+  type: noauth
+order: 4000

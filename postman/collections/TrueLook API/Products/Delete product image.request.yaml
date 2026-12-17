@@ -1,0 +1,7 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/products/:product_id/images/:image_id"
+method: DELETE
+pathVariables:
+  product_id: "{{product_id}}"
+  image_id: "{{image_id}}"
+order: 15000

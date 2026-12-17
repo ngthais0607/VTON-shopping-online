@@ -1,0 +1,15 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/variants/:variant_id"
+method: PATCH
+pathVariables:
+  variant_id: "{{variant_id}}"
+body:
+  type: json
+  content: |-
+    {
+      "price": 100000,
+      "is_active": true,
+      "color_hex": "string",
+      "sku": "string"
+    }
+order: 2000

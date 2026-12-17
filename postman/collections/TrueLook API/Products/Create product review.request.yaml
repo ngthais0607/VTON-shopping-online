@@ -1,0 +1,15 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/products/:product_id/reviews"
+method: POST
+pathVariables:
+  product_id: "{{product_id}}"
+body:
+  type: json
+  content: |-
+    {
+      "rating": 1.0,
+      "title": "string",
+      "comment": "string",
+      "fit_feedback": "string"
+    }
+order: 16000

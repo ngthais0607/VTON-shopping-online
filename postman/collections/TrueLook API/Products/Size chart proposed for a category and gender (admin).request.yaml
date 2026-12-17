@@ -1,0 +1,14 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/products/size-chart-preset"
+method: GET
+queryParams:
+  - key: category_id
+    value: ""
+    disabled: true
+  - key: gender
+    value: unisex
+    disabled: true
+  - key: preset_key
+    value: ""
+    disabled: true
+order: 6000

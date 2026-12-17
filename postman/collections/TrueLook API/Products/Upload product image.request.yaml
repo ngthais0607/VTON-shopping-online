@@ -1,0 +1,24 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/products/:product_id/images"
+method: POST
+pathVariables:
+  product_id: "{{product_id}}"
+body:
+  type: formdata
+  content:
+    - type: file
+      key: file
+      src: []
+    - type: text
+      key: color_name
+      value: string
+    - type: text
+      key: kind
+      value: model_photo
+    - type: text
+      key: is_primary
+      value: "false"
+    - type: text
+      key: sort_order
+      value: "1"
+order: 11000

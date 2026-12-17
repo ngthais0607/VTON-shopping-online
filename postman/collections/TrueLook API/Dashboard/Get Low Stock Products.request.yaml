@@ -1,0 +1,8 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/dashboard/low-stock-products"
+method: GET
+queryParams:
+  - key: limit
+    value: "5"
+    disabled: true
+order: 3000

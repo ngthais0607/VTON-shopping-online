@@ -1,0 +1,26 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/products/:product_id"
+method: PATCH
+pathVariables:
+  product_id: "{{product_id}}"
+body:
+  type: json
+  content: |-
+    {
+      "name": "string",
+      "slug": "string",
+      "price": 100000,
+      "compare_at_price": 100000,
+      "description": "string",
+      "category_id": 1,
+      "currency": "string",
+      "is_active": true,
+      "vton_enabled": true,
+      "brand": "string",
+      "gender": "string",
+      "material": "string",
+      "fit": "string",
+      "care_instructions": "string",
+      "size_chart": {}
+    }
+order: 9000

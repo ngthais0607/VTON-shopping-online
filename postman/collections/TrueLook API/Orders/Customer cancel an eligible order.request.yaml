@@ -1,0 +1,6 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/orders/:order_id/cancel"
+method: POST
+pathVariables:
+  order_id: "{{order_id}}"
+order: 8000

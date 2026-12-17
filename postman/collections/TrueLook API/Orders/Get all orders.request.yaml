@@ -1,0 +1,11 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/orders"
+method: GET
+queryParams:
+  - key: limit
+    value: "10"
+    disabled: true
+  - key: offset
+    value: ""
+    disabled: true
+order: 4000

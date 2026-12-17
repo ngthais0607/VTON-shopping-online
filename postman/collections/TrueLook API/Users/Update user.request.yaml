@@ -1,0 +1,12 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/users/:user_id"
+method: PATCH
+pathVariables:
+  user_id: "{{user_id}}"
+body:
+  type: json
+  content: |-
+    {
+      "first_name": "Postman"
+    }
+order: 11000

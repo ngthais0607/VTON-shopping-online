@@ -1,0 +1,12 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/orders/:order_id/status"
+method: PUT
+pathVariables:
+  order_id: "{{order_id}}"
+body:
+  type: json
+  content: |-
+    {
+      "status": "pending"
+    }
+order: 7000

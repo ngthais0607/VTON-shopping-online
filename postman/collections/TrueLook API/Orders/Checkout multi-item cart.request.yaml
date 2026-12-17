@@ -1,0 +1,22 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/orders/checkout-cart"
+method: POST
+headers:
+  Idempotency-Key: "{{$guid}}"
+body:
+  type: json
+  content: |-
+    {
+      "items": [
+        {
+          "variant_id": 1,
+          "quantity": 1
+        }
+      ],
+      "customer_name": "string",
+      "customer_phone": "string",
+      "shipping_address": "string",
+      "notes": "string",
+      "payment_method": "vietqr"
+    }
+order: 2000

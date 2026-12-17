@@ -1,0 +1,20 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/users/login"
+method: POST
+body:
+  type: json
+  content: |-
+    {
+      "identifier": "{{identifier}}",
+      "password": "{{password}}"
+    }
+auth:
+  type: noauth
+scripts:
+  - type: afterResponse
+    code: |-
+      if (pm.response.code === 200) {
+          pm.environment.set("token", pm.response.json().access_token);
+      }
+    language: text/javascript
+order: 2000

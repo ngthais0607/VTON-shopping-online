@@ -1,0 +1,14 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/products/:product_id/images/order"
+method: PUT
+pathVariables:
+  product_id: "{{product_id}}"
+body:
+  type: json
+  content: |-
+    {
+      "image_ids": [
+        "string"
+      ]
+    }
+order: 13000

@@ -1,0 +1,15 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/vton/products/:product_id/eligibility"
+method: GET
+queryParams:
+  - key: color
+    value: ""
+    disabled: true
+  - key: image_id
+    value: ""
+    disabled: true
+pathVariables:
+  product_id: "{{product_id}}"
+auth:
+  type: noauth
+order: 1000

@@ -1,0 +1,47 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/products"
+method: GET
+queryParams:
+  - key: category_id
+    value: ""
+    disabled: true
+  - key: search
+    value: ""
+    disabled: true
+  - key: min_price
+    value: ""
+    disabled: true
+  - key: max_price
+    value: ""
+    disabled: true
+  - key: on_sale
+    value: ""
+    disabled: true
+  - key: is_active
+    value: ""
+    disabled: true
+  - key: stock_status
+    value: ""
+    disabled: true
+  - key: gender
+    value: ""
+    disabled: true
+  - key: brand
+    value: ""
+    disabled: true
+  - key: size
+    value: ""
+    disabled: true
+  - key: color
+    value: ""
+    disabled: true
+  - key: sort
+    value: latest
+    disabled: true
+  - key: limit
+    value: "20"
+    disabled: true
+  - key: offset
+    value: ""
+    disabled: true
+order: 2000

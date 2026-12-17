@@ -1,0 +1,6 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/variants/:variant_id/adjustments"
+method: GET
+pathVariables:
+  variant_id: "{{variant_id}}"
+order: 5000

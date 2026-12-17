@@ -1,0 +1,6 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/users/logout"
+method: POST
+auth:
+  type: noauth
+order: 4000

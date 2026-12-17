@@ -1,0 +1,14 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/users"
+method: GET
+queryParams:
+  - key: search
+    value: ""
+    disabled: true
+  - key: limit
+    value: "20"
+    disabled: true
+  - key: offset
+    value: ""
+    disabled: true
+order: 8000
