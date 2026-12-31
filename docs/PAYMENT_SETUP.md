@@ -1,18 +1,36 @@
 # Payment configuration
 
-Agreed on 2026-10-23:
+- Receiving bank: VietinBank (`ICB`, BIN `970415`). The account number and
+  beneficiary name belong in files Git ignores, never in the examples. Containers
+  read the `VIETQR_*` values from the root `.env`; an API started outside Docker
+  reads `backend/.env`.
+- Prices are in VND. The admin form offers no other currency, and VietQR accepts
+  no other.
+- A VietQR order expires after 30 minutes (`ORDER_EXPIRE_MINUTES=30`). The API and
+  the worker both need the setting; Compose passes it to both.
+- COD is available too. Shipping is free: the total contains merchandise only.
 
-- Receiving bank: VietinBank (`ICB`, BIN `970415`). The receiving account and
-  beneficiary name are stored in the ignored `backend/.env`, not in examples.
-- New products default to VND in the admin form.
-- VietQR orders expire after 30 minutes. Configure `ORDER_EXPIRE_MINUTES=30`
-  for both the API and worker; Compose now passes this setting to both.
-- COD remains available. Shipping is free; checkout totals contain merchandise only.
-- Existing product prices and currencies have not been converted or migrated.
+After changing the root `.env`, run `docker compose up -d`. It recreates the
+containers whose settings changed; `docker compose restart` keeps the old values.
+`arq_worker` and Redis must be running for orders to expire and release their
+stock.
 
-Restart the API and worker after changing environment settings. Rebuild/restart
-the frontend to apply the admin changes. The ARQ worker and Redis must run for
-scheduled expiration and reservation release.
+## The QR image needs no API key
+
+The code is a real VietQR. The page loads it from VietQR.io's
+[Quick Link](https://www.vietqr.io/danh-sach-api/link-tao-ma-nhanh/), which needs
+no account. Read on 2026-12-23:
+
+- Limit: 10 codes per 10 seconds per IP address. For official projects the page
+  asks you to create your own template.
+- Do not add the API that takes `x-client-id` and `x-api-key` (`/v2/generate`).
+  It returns the same code, reports nothing about received money, and
+  [stops on 2027-01-01](https://www.vietqr.io/thong-bao-cap-nhat).
+- The same notice plans to end PNG and JPEG images during the following year and
+  recommends SVG. No date is given. `backend/app/integrations/vietqr.py` asks for
+  PNG, and so does the "Save QR image" button.
+
+For a demo without real money, see [DEMO_PAYMENTS.md](DEMO_PAYMENTS.md).
 
 ## Automatic confirmation: connection still required
 
@@ -44,6 +62,18 @@ SePay's native JSON and authentication are different from the existing
 directly to that endpoint without an adapter.
 
 Webhook documentation: https://docs.sepay.vn/tich-hop-webhooks.html
+
+Facts for that adapter, read from SePay's documentation on 2026-12-23:
+
+- Fields: `id` (use it to drop duplicates), `transferType` (`in` or `out`),
+  `transferAmount`, `content`, `accountNumber`, `transactionDate` (Vietnam time
+  without an offset).
+- Authentication: `Authorization: Apikey ...`, or the recommended HMAC signature
+  in `X-SePay-Signature`.
+- It expects 200 or 201 with `{"success": true}` within 30 seconds and otherwise
+  retries, 8 attempts in all.
+- A test mode sends fake transfers. The free plan covers 50 incoming transfers a
+  month.
 
 Until that integration is completed and verified, payment confirmation remains
 manual through the admin order status action. Do not advertise automatic

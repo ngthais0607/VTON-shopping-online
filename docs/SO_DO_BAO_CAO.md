@@ -22,7 +22,7 @@ File: [PNG](hinh/hinh1_use_case.png), [SVG](hinh/hinh1_use_case.svg)
 
 ![Hình 2. Kiến trúc hệ thống thử đồ trên ảnh](hinh/hinh2_kien_truc_he_thong.png)
 
-API chỉ nhận yêu cầu rồi trả lời ngay; việc sinh ảnh nặng được chuyển cho worker qua hàng đợi Redis. Ảnh nằm trong MinIO, trạng thái nằm trong MariaDB. Mô hình chạy ở dịch vụ ngoài.
+API chỉ nhận yêu cầu rồi trả lời ngay; việc sinh ảnh nặng được chuyển cho worker qua hàng đợi Redis. Ảnh nằm trong MinIO, trạng thái nằm trong MariaDB. Mô hình chạy ở dịch vụ ngoài. Worker còn lại của dự án, `arq_worker` (email, đơn hàng), không có trong hình vì không tham gia thử đồ.
 
 File: [PNG](hinh/hinh2_kien_truc_he_thong.png), [SVG](hinh/hinh2_kien_truc_he_thong.svg)
 
@@ -38,7 +38,7 @@ File: [PNG](hinh/hinh3_bieu_do_tuan_tu.png), [SVG](hinh/hinh3_bieu_do_tuan_tu.sv
 
 ![Hình 4. Biểu đồ trạng thái của một tác vụ thử đồ](hinh/hinh4_trang_thai_tac_vu.png)
 
-Lỗi tạm thời đưa tác vụ về hàng đợi để thử lại; lỗi vĩnh viễn hoặc hết lượt thì chuyển sang thất bại.
+Lỗi tạm thời, kể cả worker bị dừng giữa lúc vẽ, đưa tác vụ về hàng đợi để thử lại; lỗi vĩnh viễn hoặc hết lượt thì chuyển sang thất bại.
 
 File: [PNG](hinh/hinh4_trang_thai_tac_vu.png), [SVG](hinh/hinh4_trang_thai_tac_vu.svg)
 

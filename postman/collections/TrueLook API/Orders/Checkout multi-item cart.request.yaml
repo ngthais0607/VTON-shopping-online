@@ -1,8 +1,7 @@
 $kind: http-request
 url: "{{baseUrl}}/api/v1/orders/checkout-cart"
 method: POST
-headers:
-  Idempotency-Key: "{{$guid}}"
+description: "Sign in and choose a purchasable variant. Set expected_unit_price and expected_currency to the quote returned by variant lookup. For retry protection, set an Idempotency-Key header of up to 64 characters before the first submission. Reuse it with the same body on a lost response and choose a new key for a new order. Review HTTP 409 errors before resubmitting."
 body:
   type: json
   content: |-
@@ -10,13 +9,15 @@ body:
       "items": [
         {
           "variant_id": 1,
-          "quantity": 1
+          "quantity": 1,
+          "expected_unit_price": 100000,
+          "expected_currency": "VND"
         }
       ],
-      "customer_name": "string",
-      "customer_phone": "string",
-      "shipping_address": "string",
-      "notes": "string",
+      "customer_name": "Test Buyer",
+      "customer_phone": "0900000000",
+      "shipping_address": "123 Test Street, District 1",
+      "notes": "Demo order",
       "payment_method": "vietqr"
     }
 order: 2000

@@ -81,6 +81,6 @@ Rủi ro: chữ nhỏ và chi tiết mảnh dễ bị mờ ở độ phân giả
 
 ## 5. Dự án đang gọi mô hình thế nào
 
-`FashnVtonEngine` trong `backend/app/integrations/vton_engine.py` gửi: ảnh người, ảnh áo, loại đồ, loại ảnh đồ (`flat-lay`, hoặc `model` với ảnh `on_model`), 20 bước, guidance 1,5, seed 42, `segmentation_free=false`. Chi tiết: [VTON_2D.md](VTON_2D.md), mục 4.
+`FashnVtonEngine` trong `backend/app/integrations/vton_engine.py` gửi: ảnh người, ảnh áo, loại đồ, loại ảnh đồ (`flat-lay`, hoặc `model` với ảnh `on_model`), 20 bước, guidance 1,5, seed 42, `segmentation_free=false`. Chi tiết: [VTON_2D.md](VTON_2D.md), mục 6.
 
-Thử ảnh người nữ với sơ mi nam: mô hình tự vẽ áo ôm theo dáng nữ. Đây là hành vi sẵn có của mô hình, không phải tính năng thiết kế; không chỉnh được độ rộng hay kiểu cắt. Xem [VTON_2D.md](VTON_2D.md), mục 8.
+Thử ảnh người nữ với sơ mi nam: mô hình tự vẽ áo ôm theo dáng nữ. Đây là hành vi sẵn có của mô hình, không phải tính năng thiết kế; không chỉnh được độ rộng hay kiểu cắt. Xem [VTON_2D.md](VTON_2D.md), mục 10.

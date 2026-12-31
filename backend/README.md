@@ -14,7 +14,7 @@ docker compose exec api alembic current
 docker compose exec api python -m app.cli create-admin --email admin@your-domain.test --username shopadmin
 ```
 
-Compose starts the dependencies and runs migrations. The admin command prompts for a password. Open [Swagger UI](http://localhost:8000/docs) to try the API, or the [health endpoint](http://localhost:8000/api/v1/health) to check MariaDB and Redis. Check MinIO and the workers separately with `docker compose ps` and the logs.
+Compose starts the dependencies and runs migrations. Add `vton_worker` to the first command to try 2D try-on as well. The admin command prompts for a password. Open [Swagger UI](http://localhost:8000/docs) to try the API, or the [health endpoint](http://localhost:8000/api/v1/health) to check MariaDB and Redis. Check MinIO and the workers separately with `docker compose ps` and the logs.
 
 ## Run the API with hot reload
 
@@ -31,14 +31,14 @@ if (-not (Test-Path .env)) { Copy-Item ../.env.example .env }
 
 On Linux, use Python 3.12, `requirements-dev-lock.txt`, and `.venv/bin/python`. The application reads `.env` from the working directory; process environment variables take precedence.
 
-In `backend/.env`, set `DATABASE_URL` to MariaDB at `localhost:3307`, `REDIS_URL` to Redis at `localhost:6381`, and `MINIO_ENDPOINT=localhost:9000`. `DATABASE_URL` is not in `.env.example`; without it the application falls back to a local SQLite file. Use the same credentials as Compose and URL-encode special characters in connection strings. Keep the VietQR, VTON, and MinIO settings in sync between the API and the workers if you run them together.
+In `backend/.env`, set `DATABASE_URL` to MariaDB at `localhost:3307`, `REDIS_URL` to Redis at `localhost:6379`, and `MINIO_ENDPOINT=localhost:9000`. If the root `.env` sets `MARIADB_PORT`, `REDIS_PORT`, or `MINIO_PORT`, use those ports instead. `DATABASE_URL` is not in `.env.example`; without it the application falls back to a local SQLite file. Use the same credentials as Compose and URL-encode special characters in connection strings. Keep the VietQR, VTON, and MinIO settings in sync between the API and the workers if you run them together.
 
 ```powershell
 .venv/Scripts/python.exe -m alembic upgrade head
 .venv/Scripts/python.exe -m uvicorn app.main:app --reload --port 8000
 ```
 
-The native API only serves HTTP. To process email and VietQR order expiration, run `docker compose up -d --wait arq_worker` from the repository root; it reads the root `.env`. Try-on needs its own worker, which Compose does not provide: run `.venv/Scripts/python.exe -m arq app.vton_worker.WorkerSettings` from `backend`. `REDIS_URL=memory://` is for tests or for running without a Redis queue.
+The native API only serves HTTP. Run `docker compose up -d --wait arq_worker vton_worker` from the repository root to process emails, order expiration and try-on tasks. Both workers use the root `.env`. A native try-on worker can also run from `backend` with `.venv/Scripts/python.exe -m arq app.vton_worker.WorkerSettings`. Use matching processor, queue and retention settings on the API and worker. Queued jobs require real Redis.
 
 ## Find the code
 

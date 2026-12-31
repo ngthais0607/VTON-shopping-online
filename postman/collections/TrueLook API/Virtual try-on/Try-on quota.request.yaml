@@ -1,4 +1,12 @@
 $kind: http-request
 url: "{{baseUrl}}/api/v1/vton/quota"
 method: GET
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.environment.unset("processor_key");
+      if (pm.response.code === 200) {
+          pm.environment.set("processor_key", pm.response.json().processor_key);
+      }
+    language: text/javascript
 order: 2000

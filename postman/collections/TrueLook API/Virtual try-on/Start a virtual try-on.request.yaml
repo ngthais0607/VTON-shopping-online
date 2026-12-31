@@ -1,6 +1,7 @@
 $kind: http-request
 url: "{{baseUrl}}/api/v1/vton/tasks"
 method: POST
+description: "Run Try-on quota first. Review the processor and retention period. Attach your own photo and change consent to true only if you agree."
 headers:
   idempotency-key: "{{$guid}}"
 body:
@@ -11,13 +12,10 @@ body:
       src: []
     - type: text
       key: product_id
-      value: "1"
+      value: "{{product_id}}"
     - type: text
-      key: variant_id
-      value: "1"
-    - type: text
-      key: image_id
-      value: string
+      key: processor_key
+      value: "{{processor_key}}"
     - type: text
       key: consent
       value: "false"

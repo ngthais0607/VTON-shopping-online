@@ -1,31 +1,45 @@
-# Bản dự phòng demo
+# Sao lưu và khôi phục database
 
-Sau khi seed và trước khi thao tác checkout, từ repo root:
+`.github/scripts/demo_backup.py` chép database của shop đang chạy bằng Docker ra một file SQL, và nạp file đó vào một database mới. Chạy các lệnh dưới đây ở thư mục gốc.
 
-```powershell
-python .github/scripts/demo_backup.py backup demo-backups/seeded.sql
-```
+## Sao lưu
 
-Dump dùng transaction snapshot, lưu UTF-8 nguyên byte và gồm schema, migration, tài khoản, variant, tồn kho và đơn mẫu. Thư mục `demo-backups/` được bỏ qua bởi Git. Không ghi đè file backup đã có; chọn tên mới cho lần tiếp theo.
-
-Kiểm tra restore vào database mới, không ghi đè database hiện tại:
+Nên sao lưu trước khi demo và trước khi chạy migration.
 
 ```powershell
-python .github/scripts/demo_backup.py restore demo-backups/seeded.sql --database truelook_restore
+python .github/scripts/demo_backup.py backup demo-backups/truelook-20261223.sql
 ```
 
-Để chạy lại từ bản restore, cấp quyền cho user app trên database mới và cấu hình `DATABASE_URL` trong `.env` trỏ tới database đó trên host `mariadb:3306`, rồi `docker compose up -d`. Giữ database ban đầu để có thể quay lại. Tên DB khôi phục đã tồn tại sẽ bị từ chối.
+File gồm toàn bộ bảng và dữ liệu: tài khoản, sản phẩm, tồn kho, đơn hàng, phiên bản migration. Script không ghi đè file đã có, nên mỗi lần đặt một tên mới.
 
-Ảnh nằm trong MinIO, không nằm trong SQL dump. Giữ volume MinIO của project demo; ảnh sản phẩm do admin upload cần được sao lưu riêng cùng volume MinIO.
+Git bỏ qua thư mục `demo-backups/`, nên chuyển máy thì tự chép theo. File có thông tin khách hàng: đừng đưa lên GitHub hay gửi cho người khác.
 
-Video dự phòng và kết quả kiểm chứng thực tế được ghi ở [DEMO_VERIFICATION.md](DEMO_VERIFICATION.md). Video tự động là bản chạy trình duyệt thực, không thay thế lượt nghiệm thu thủ công của người thuyết trình.
+## Khôi phục
 
-Bản sạch đã chuẩn bị trên máy này: `demo-backups/clothing-seeded.sql` (12 sản phẩm quần áo, 3 đơn mẫu). DB nguồn `truelook_clothing_seed` và DB kiểm tra restore `truelook_clothing_restore_check` nằm trong project `truelook-demo`. Bản `seeded.sql` cũ là snapshot trước khi thu gọn danh mục; dùng bản clothing-seeded cho demo cuối.
+Nạp vào một database **mới**. Script từ chối tên đã có, nên dữ liệu shop đang dùng không bị đụng tới:
 
-# Video đã kiểm chứng — 2026-10-24
+```powershell
+python .github/scripts/demo_backup.py restore demo-backups/truelook-20261223.sql --database truelook_restore
+```
 
-Bản Docker cuối kiểm tra ngày **2026-10-25**: dùng `demo-backups/admin-catalog-2026-10-25.webm` và `demo-backups/shop-walkthrough-2026-10-25.webm`; cả hai kịch bản production đã pass. Giữ các bản ngày 24 làm lịch sử.
+Muốn shop chạy trên bản vừa khôi phục:
 
-- `demo-backups/admin-catalog-2026-10-24.webm`: CRUD danh mục/sản phẩm, size/màu, thay/xóa ảnh trên bản Docker 13000.
-- `demo-backups/shop-walkthrough-2026-10-24.webm`: khách mua COD, hủy đơn, chuyển sang admin/dashboard/Settings, quay từ lượt walkthrough hoàn tất.
-- Các video/ảnh và SQL trong `demo-backups/` được gitignore; giữ bản sao riêng khi chuyển máy.
+1. Cho tài khoản của ứng dụng quyền dùng database đó:
+
+   ```powershell
+   docker compose exec mariadb sh -c 'echo GRANT ALL ON truelook_restore.\* TO $MARIADB_USER | mariadb -uroot -p$MARIADB_ROOT_PASSWORD'
+   ```
+2. Trong `.env` ở thư mục gốc, đổi `MARIADB_DATABASE` thành `truelook_restore`. Nếu file đó có dòng `DATABASE_URL` thì đổi cả tên database ở cuối dòng ấy.
+3. Khởi động lại. Migration chạy trước API, nên file sao lưu cũ cũng được nâng lên cấu trúc hiện tại:
+
+   ```powershell
+   docker compose up -d --wait
+   ```
+
+Database ban đầu vẫn còn. Muốn quay lại thì đổi `MARIADB_DATABASE` về tên cũ rồi chạy lại bước 3.
+
+## Ảnh không nằm trong file SQL
+
+Ảnh nằm trong MinIO, ở volume `minio_data`. `docker compose down` giữ nguyên volume; thêm `--volumes` là xóa cả ảnh lẫn database.
+
+Sao lưu ảnh thì chỉ chép thư mục `products/` trong bucket `product-images`. Đừng chép `vton/people/` và `vton/results/`: đó là ảnh của khách, shop đã hứa xóa sau 24 giờ.

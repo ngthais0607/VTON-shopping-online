@@ -434,7 +434,7 @@ cd frontend
 pnpm vitest run tests/demo-upper
 ```
 
-9 file, 244 test (chạy ngày 2026-12-13, tất cả đạt): `bodyGeometry`, `ellipse`, `garmentGeometry`, `garmentPhotos`, `productFit`, `measurementValidation`, `fitHints`, `abuse-3d` (đầu vào xấu ở tầng hình học), `ui-3d-abuse` (ở tầng giao diện). Nội dung kiểm tra gồm lưới kín và manifold, chiều mặt, không NaN, áo không xuyên người, size nhỏ vẫn giữ kích thước.
+9 file, 244 test (chạy ngày 2026-12-23, tất cả đạt): `bodyGeometry`, `ellipse`, `garmentGeometry`, `garmentPhotos`, `productFit`, `measurementValidation`, `fitHints`, `abuse-3d` (đầu vào xấu ở tầng hình học), `ui-3d-abuse` (ở tầng giao diện). Nội dung kiểm tra gồm lưới kín và manifold, chiều mặt, không NaN, áo không xuyên người, size nhỏ vẫn giữ kích thước.
 
 ### Chạy thử
 

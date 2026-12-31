@@ -24,7 +24,7 @@ The current release focuses on a working commerce foundation. Virtual try-on com
 <a id="architecture-overview"></a>
 ## 🏛 Architecture Overview
 
-![TrueLook architecture: Next.js storefront and admin, FastAPI, MariaDB, Redis, MinIO, ARQ worker, and optional SMTP delivery](docs/assets/architecture.svg)
+![TrueLook architecture: Next.js storefront and admin, FastAPI, MariaDB, Redis, MinIO, two ARQ workers, the FASHN try-on app, and optional SMTP delivery](docs/assets/architecture.svg)
 
 HTTP routers validate requests, enforce authorization, and delegate to feature services. Services own SQLAlchemy queries and explicit transactions. Order policy lives in a database-independent domain module. Storage, queue, email, and VietQR are integration boundaries; worker jobs call the relevant services.
 
@@ -40,9 +40,10 @@ The backend uses synchronous SQLAlchemy/PyMySQL and MinIO clients. It is not a f
 | Frontend | Next.js 16 App Router, React 19, TypeScript, Tailwind CSS, Radix UI |
 | Client data | Axios and SWR |
 | Authentication | JWT access tokens, HttpOnly refresh cookies, persistent device sessions |
-| Jobs and cache | Redis 7 and ARQ; scheduled order expiration and email jobs |
+| Jobs and cache | Redis 7 and ARQ; one worker for email and order expiration, another for 2D try-on |
 | Images | MinIO object storage, Pillow validation, Next.js image optimization |
 | Email | aiosmtplib and Jinja2; SMTP or console mode |
+| Virtual try-on | FASHN VTON v1.5 through its Gradio app (2D); Three.js with React Three Fiber in the browser (3D) |
 | Verification | Pytest, Hypothesis, Ruff, Vitest, Testing Library, Playwright, GitHub Actions |
 
 Dependencies are pinned in backend hash-locked requirements and the frontend pnpm lockfile. Docker builds use Python 3.12 and Node.js 22; pnpm is pinned to 10.33.4. The native Windows Python lockfiles target Python 3.13.
@@ -56,17 +57,19 @@ MinIO is built from the official `RELEASE.2024-01-18T22-51-28Z` source, pinned t
 
 - Browse, search, filter, and paginate clothing by category, gender, brand, size, color, price, and availability.
 - View product galleries, descriptions, size charts, variant prices, and customer reviews.
-- Choose a color/size before adding a variant to the browser-backed cart. **Quick Buy opens the product detail page for variant selection.**
+- Choose a color/size before adding a variant to the browser-backed cart. **"Choose options" on a product card opens the product detail page for variant selection.**
+- Signed-in shoppers can see a garment on their own photo (2D). Anyone can preview its fit on a 3D mannequin built from four body measurements.
 - Check out multiple items as one order using COD or VietQR; server-side pricing and stock checks remain authoritative.
 - View order history, order details, and public tracking with masked personal information.
 - Cancel eligible orders: pending VietQR or confirmed COD before shipment, subject to server policy.
-- Register, sign in with an email or username, edit a profile, change a password, and sign out.
+- Register with an email (the server creates the username), sign in with either one, edit a profile, change a password, and sign out.
 
 ### Admin dashboard
 
 - Manage products, drafts, active variants, categories, customer accounts, and orders.
 - Manage a product gallery and primary cover image, including upload, replacement, and deletion.
-- Maintain size/color/SKU variants, optional price overrides, and inventory adjustments with audit reasons.
+- Maintain size/color/SKU variants and optional price overrides. Adjust stock by the units added or removed, or by a shelf count; every adjustment needs a reason for the audit.
+- See each order's recipient, phone, address, and note, and export the current page of orders to CSV.
 - View dashboard metrics, recent orders, and low-stock summaries.
 - Update fulfillment/payment states and review exceptional payments for reconciliation.
 
@@ -76,6 +79,7 @@ MinIO is built from the official `RELEASE.2024-01-18T22-51-28Z` source, pinned t
 - Database constraints and row locking protect inventory and order transitions.
 - VietQR webhook handling checks its secret and payment details, avoids duplicate transaction recording, and records exceptional payments for review.
 - API image upload accepts static PNG/JPEG/WebP up to **5 MiB**, **8192 pixels per side**, and **16,000,000 total pixels**. Extension, MIME type, header, file structure, and decoded pixels are checked before storage. Corrupt, truncated, animated, or oversized images are rejected.
+- The API refuses any request body over **6 MB** with HTTP 413 and code `request_too_large`.
 
 <a id="directory-structure"></a>
 ## 📂 Directory Structure
@@ -85,9 +89,9 @@ backend/
   alembic/versions/        schema migrations
   app/
     core/                 settings, database, auth, errors, rate limiting, cache
-    features/             users, categories, products, orders, dashboard, health
-    integrations/         MinIO, Redis queue, SMTP, VietQR
-    jobs/                 email and order-expiration tasks
+    features/             users, categories, products, orders, dashboard, vton, health
+    integrations/         MinIO, Redis queue, SMTP, VietQR, FASHN try-on
+    jobs/                 email, order, and try-on tasks
     templates/emails/     HTML notification templates
     main.py               app factory, middleware, routes, startup
     vton_worker.py        ARQ worker for virtual try-on tasks
@@ -103,7 +107,7 @@ frontend/
 .github/
   workflows/              CI checks
   scripts/                disposable Compose tests, demo checks, and backup tools
-docs/                     migration, payment, backup, and verification guidance
+docs/                     running, payment, try-on, size chart, migration, and backup guides
 ```
 
 <a id="prerequisites"></a>
@@ -152,16 +156,18 @@ Compose runs migrations before starting the API and worker. Confirm the schema v
 docker compose exec api alembic current
 ```
 
-The current head is `d2e3f4a5b6c7`. See the [migration guide](docs/MIGRATION_NOTES.md) for revision history and destructive rollback limits.
+The current head is `a5b6c7d8e9f0`. See the [migration guide](docs/MIGRATION_NOTES.md) for revision history and rollback limits. Stop old try-on workers before upgrading. Deploy the new API, frontend and workers together. Existing queued jobs without an approved destination must be submitted again.
 
-For multiple stacks, consistently use a separate project name, such as `docker compose -p truelook-demo ...`, and distinct host ports. The existing developer demo may use storefront/API ports 13000/18000 and MinIO ports 19000/19001; these are not the defaults above.
+Clients can send an `Idempotency-Key` header of up to 64 characters with `POST /api/v1/orders/checkout-cart`. Retry a lost response with the same key and body to retrieve the original order without reserving inventory again. Use a new key for each new purchase. Reusing the same key with a different request for that buyer returns HTTP 409.
+
+To run a second stack on the same machine, give it its own project name (`docker compose -p <name> ...`) and its own host ports.
 
 ### 2. Develop the frontend locally
 
 Keep the backend and infrastructure in Docker:
 
 ```powershell
-docker compose up --build -d --wait mariadb redis minio migrate api arq_worker
+docker compose up --build -d --wait mariadb redis minio migrate api arq_worker vton_worker
 cd frontend
 Copy-Item .env.example .env.local
 pnpm install --frozen-lockfile
@@ -200,6 +206,8 @@ In a second configured `backend/` terminal:
 
 A real Redis connection is required for queued notifications and scheduled order expiration. `REDIS_URL=memory://` is a test/fallback mode, not a durable in-memory queue. The Compose worker is available when native worker behavior is unsuitable for your platform.
 
+Compose starts a separate `vton_worker` for 2D try-on and scheduled cleanup ([what each worker does](docs/VTON_2D.md#3-hai-worker-đóng-vai-trò-gì), in Vietnamese). When running natively, start `.venv/Scripts/python.exe -m arq app.vton_worker.WorkerSettings` in a separate terminal with the same settings as the API. Set `VTON_ENABLED=false` to stop new submissions while retaining cleanup. The default processor is the FASHN Space on Hugging Face. See [photo handling and consent](docs/VTON_2D.md).
+
 <a id="configuration"></a>
 ## ⚙️ Configuration
 
@@ -219,7 +227,9 @@ Environment variables override `.env`. The frontend has its own `.env.local` for
 | `VIETQR_BANK_ID`, `VIETQR_BANK_NAME`, `VIETQR_ACCOUNT_NO`, `VIETQR_ACCOUNT_NAME` | QR receiving-bank configuration |
 | `VIETQR_WEBHOOK_SECRET` | Expected `X-Webhook-Secret`; an empty secret does not authorize callbacks |
 | `ORDER_EXPIRE_MINUTES` | Pending VietQR lifetime; default 30 minutes, shared by API and worker |
-| `APP_ENV`, `SEED_ADMIN_PASSWORD`, `SEED_CUSTOMER_PASSWORD` | Environment and demo-account settings |
+| `DEMO_AUTO_PAY_SECONDS` | Demos only: seconds until an unpaid VietQR order turns paid without any money; default 0 (off). The API and the worker both need it. Ignored when `APP_ENV=production` |
+| `APP_ENV` | `development`, `test`, `staging`, or `production`, in upper or lower case. The API and workers do not start with any other value |
+| `SEED_ADMIN_PASSWORD` | Password of the seeded admin. `SEED_CUSTOMER_PASSWORD` has no effect yet; see [Default Seed Accounts](#default-seed-accounts) |
 | `EMAILS_ENABLED`, `EMAILS_CONSOLE_LOG` | Email disabled, console-only, or SMTP mode |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `EMAILS_FROM_EMAIL`, `EMAILS_FROM_NAME` | SMTP sender configuration |
 | `MARIADB_PORT`, `REDIS_PORT`, `MINIO_PORT`, `MINIO_CONSOLE_PORT`, `API_PORT`, `FRONTEND_PORT` | Host-port overrides |
@@ -228,19 +238,19 @@ Compose derives `DATABASE_URL` and `REDIS_URL` from its credentials unless expli
 
 Compose configures the frontend's internal MinIO rewrite through `MINIO_INTERNAL_URL`; browsers use `/storage/<bucket>/...`. Vercel Analytics renders only when `NODE_ENV=production` and `VERCEL=1`; the self-hosted Docker build does not load its script by default.
 
-To send real email, set `EMAILS_ENABLED=true`, `EMAILS_CONSOLE_LOG=false`, and valid SMTP credentials. Console mode logs a rendered notification; it does not deliver it.
+To send real email, set `EMAILS_ENABLED=true`, `EMAILS_CONSOLE_LOG=false`, and valid SMTP credentials. Console mode delivers nothing: it writes the whole email, with the customer's name and order, to the worker log. With email disabled, the log still names the recipient.
 
 <a id="default-seed-accounts"></a>
 ## 👤 Default Seed Accounts
 
-| Role | Email | Password with the example configuration |
+| Role | Email | Password when seeded in Docker |
 |---|---|---|
-| Admin | admin@example.com | `DemoAdmin!482` |
-| Customer | user@example.com | `DemoCustomer!482` |
+| Admin | admin@truelook.test | `SEED_ADMIN_PASSWORD` in the root `.env`; `DemoAdmin!482` in the example |
+| Customer | user@truelook.test | `User@12345` |
 
 `scripts/seed_users.py` creates only the two demo accounts above; products and images are managed through the admin UI.
 
-Passwords come from `SEED_ADMIN_PASSWORD` and `SEED_USER_PASSWORD`. Existing account passwords are preserved unless `--reset-password` is passed. The seed is for development/demo environments, not production.
+The customer password is the script's own default: Compose passes `SEED_CUSTOMER_PASSWORD`, but the script reads `SEED_USER_PASSWORD`. Outside Docker the script reads both variables from the shell, not from `backend/.env`, and the admin default is `Admin@12345`. Existing account passwords are preserved unless `--reset-password` is passed. The seed is for development/demo environments, not production.
 
 To create a separate admin account interactively:
 
@@ -263,19 +273,21 @@ Swagger UI is available at `/docs`, ReDoc at `/redoc`, and the OpenAPI document 
 | `/variants` | Admin variant management and audited stock adjustment |
 | `/orders` | Cart checkout, owner/admin reads, cancellation, status changes, payment webhook, reconciliation and public tracking |
 | `/dashboard` | Admin metrics, recent orders and low-stock summaries |
+| `/vton` | 2D try-on: product eligibility, daily quota, tasks, private photo and result downloads, deletion |
 | `/health` | Database/Redis status |
 
 Paged collections use `{ "items": [], "total": 0, "limit": 20, "offset": 0 }`; individual endpoints define their own default limits. Application errors use `{ "code": "...", "message": "...", "details": null }`. FastAPI request-validation errors retain their 422 format. See OpenAPI for exact payloads and access requirements.
 
 ### Checkout and payment behavior
 
-- `POST /api/v1/orders/checkout-cart` requires authenticated checkout and `variant_id` for every line. Prices, totals, and stock are recalculated by the server. A cart must use one currency; VietQR accepts VND only.
-- COD is the storefront default and starts as `confirmed`. A typical admin flow is `confirmed → shipped → delivered → paid`; fulfillment and payment are separate concerns.
-- VietQR starts as `pending`. Valid webhook confirmation or admin reconciliation marks payment; expired/cancelled order handling follows the server's transition policy.
+- `POST /api/v1/orders/checkout-cart` requires authentication and a `variant_id` on each line. The limit is 50 lines and 99 units per variant across all lines. The storefront sends `expected_unit_price` and `expected_currency` from variant lookup. A mismatch returns HTTP 409 with `cart_price_changed` before stock is reserved. Legacy clients can omit the expected values. Each cart uses one currency and VietQR requires VND.
+- COD starts as `confirmed`. After `confirmed → shipped → delivered`, recording receipt sets `payment_status=paid` and keeps `status=delivered`. A receipt while in transit keeps `status=shipped`.
+- VietQR starts as `pending`. A buyer may have up to five unpaid pending orders. A sixth VietQR checkout returns HTTP 429 without reserving stock. The limit also applies to concurrent requests.
+- VietQR instructions and manual payment confirmation close at `expires_at`. A webhook may still confirm a pending reservation when the bank reports a transfer before that deadline. Without `transacted_at`, the server uses the receipt time. A `transacted_at` without an offset is read as `VIETQR_WEBHOOK_UTC_OFFSET_MINUTES` (default 420, Vietnam time). A value before the order was created or after receipt falls back to the receipt time. Transfers for expired or cancelled orders go to reconciliation.
 - `POST /api/v1/orders/vietqr-webhook` implements this application's callback contract. **SePay/Casso adapters and automatic bank connectivity are not implemented.** Bank settings and a secret alone do not enable bank notifications.
 - Public order tracking uses `GET /api/v1/orders/track/{public_code}` and masks personal data. Closing a QR modal does not confirm payment.
 
-Use the fake example receiving account `0000000000` for demos; do not transfer real money to demo QR codes. See [demo payment instructions](docs/DEMO_PAYMENTS.md) and [payment setup](docs/PAYMENT_SETUP.md).
+Use the fake example receiving account `0000000000` for demos; do not transfer real money to demo QR codes. To show a VietQR order being paid by itself, set `DEMO_AUTO_PAY_SECONDS=20`. See [demo payment instructions](docs/DEMO_PAYMENTS.md) and [payment setup](docs/PAYMENT_SETUP.md).
 
 <a id="frontend--session-behavior"></a>
 ## 🔐 Frontend & Session Behavior
@@ -284,7 +296,9 @@ The API client normalizes `NEXT_PUBLIC_API_BASE_URL` so `/api/v1` appears once. 
 
 Access tokens stay in frontend memory. Refresh tokens use HttpOnly cookies and persistent device sessions. Tabs coordinate refresh/session changes, while separate devices have independent refresh sessions. Logout revokes the current device's refresh session; changing a password revokes all refresh sessions. Already-issued access tokens retain their expiration semantics.
 
-The cart persists variant IDs and quantities in the browser; the server remains authoritative at checkout. Wishlist data is browser-only and is not synchronized between accounts or devices. Duplicate client submissions are blocked during a pending checkout, but this is not a guarantee of server-side idempotency after a lost response.
+Every full page load refreshes the session. A signed-in session may do so 30 times per minute; visitors without a valid session share that limit per address. The site treats only a 401 as signed out. After any other failure it keeps the page and offers another try.
+
+The cart persists variant IDs and quantities in the browser; the server remains authoritative at checkout. Wishlist data is browser-only and is not synchronized between accounts or devices. The checkout page blocks a second submission while one is pending. It also sends an `Idempotency-Key` derived from the buyer and the order details, so repeating the same checkout after a lost response returns the first order.
 
 <a id="testing"></a>
 ## 🧪 Testing
@@ -340,18 +354,20 @@ This builds source in a separate Compose project, verifies the API/worker/Redis/
 
 ```powershell
 docker compose ps
-docker compose logs --tail 100 api arq_worker frontend
+docker compose logs --tail 100 api arq_worker vton_worker frontend
 docker compose exec arq_worker arq --check app.worker.WorkerSettings
+docker compose exec vton_worker arq --check app.vton_worker.WorkerSettings
 ```
 
 - Startup failures: inspect `.env`, migration logs, database credentials, and `alembic current`.
 - Authentication failures: check hostname consistency, `CORS_ORIGINS`, and the HTTP/HTTPS refresh-cookie settings.
 - Missing images: check MinIO, bucket/public URLs, the internal image rewrite, and build-time frontend settings.
+- Failed requests: search the API log for the id in the response's `X-Request-ID` header. The app's own log lines carry it, along with the time, level, and module.
 - Stalled expiration or notifications: check the ARQ worker, Redis authentication, and email mode. Successful enqueue does not prove SMTP delivery.
 - Health reports database/Redis status; `storage=configured` is not a live MinIO availability check. Verify the worker and storage separately.
 - `docker compose down` retains volumes. Adding `--volumes` deletes that project's database and image data.
 
-See [backup and restore](docs/DEMO_BACKUP.md). SQL dumps do not include MinIO objects: back up product images separately, especially admin uploads. [Demo verification](docs/DEMO_VERIFICATION.md) records the scope and limits of previous checks.
+See [backup and restore](docs/DEMO_BACKUP.md). SQL dumps do not include MinIO objects: back up product images separately, especially admin uploads.
 
 <a id="current-limits--new-modules"></a>
 ## 🧩 Current Limits & New Modules

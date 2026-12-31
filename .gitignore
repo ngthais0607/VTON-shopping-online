@@ -8,8 +8,8 @@ Thumbs.db
 .env.*
 !.env.example
 !.env.*.example
-.env.local
-.env.*.local
+*.pem
+*.key
 
 # Python / FastAPI
 __pycache__/
@@ -21,11 +21,13 @@ ENV/
 .pytest_cache/
 .pytest_temp/
 .pytest-tmp/
+pytest-cache/
+.hypothesis/
 .ruff_cache/
 *.db
 *.sqlite
 *.sqlite3
-server.log
+*.log
 .worktrees/
 *.be-fe-verification-infrastructure.json
 
@@ -38,7 +40,6 @@ dist/
 *.tsbuildinfo
 test-results/
 playwright-report/
-demo-backups/
 next-env.d.ts
 
 # Superpowers and specifications
@@ -50,6 +51,17 @@ docs/superpowers/
 output/
 .codex/
 Claude outputs/
+demo-backups/
+*.sql
+
+# Agent progress notes and review reports: local only
+docs/agent-review/SESSION_LOG.md
+docs/reviews/
+
+# Claude Code per-machine files
+.claude/settings.local.json
+.claude/worktrees/
+CLAUDE.local.md
 
 # IDE / Editor
 .vscode/

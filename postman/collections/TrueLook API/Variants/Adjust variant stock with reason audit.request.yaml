@@ -7,8 +7,7 @@ body:
   type: json
   content: |-
     {
-      "stock_quantity": 1,
       "delta": 1,
-      "reason": "string"
+      "reason": "Delivery"
     }
 order: 4000
