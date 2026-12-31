@@ -107,6 +107,18 @@ def is_order_paid(order: Order) -> bool:
     return False
 
 
+def payment_deadline_passed(order: Order, at: datetime) -> bool:
+    deadline = order.expires_at
+    if deadline is None:
+        return False
+    # Both SQLite and MariaDB can return naive UTC datetimes.
+    if deadline.tzinfo is None:
+        deadline = deadline.replace(tzinfo=timezone.utc)
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    return at >= deadline
+
+
 def apply_order_transition(
     order: Order, new_status: OrderStatus, now: datetime | None = None
 ) -> None:
@@ -126,7 +138,15 @@ def apply_order_transition(
 
     # The counters include other orders. Ownership follows the order's payment
     # history, never whichever aggregate counter happens to contain enough stock.
-    inventory_sold = current_status == OrderStatus.PAID or order.paid_at is not None
+    inventory_sold = (
+        current_status == OrderStatus.PAID
+        or order.paid_at is not None
+        # A legacy receipt may be the only payment marker after dispatch.
+        or (
+            current_status in (OrderStatus.SHIPPED, OrderStatus.DELIVERED)
+            and is_order_paid(order)
+        )
+    )
     updates: dict[int, tuple[Any, int, int]] = {}
     for item in items:
         target = getattr(item, "variant", None)
@@ -165,7 +185,13 @@ def apply_order_transition(
         target.reserved_quantity = reserved
         target.sold_quantity = sold
 
-    order.status = new_status.value
+    # A COD receipt does not rewind an order already handed to the carrier.
+    if not (
+        payment_method == OrderPaymentMethod.COD
+        and new_status == OrderStatus.PAID
+        and current_status in (OrderStatus.SHIPPED, OrderStatus.DELIVERED)
+    ):
+        order.status = new_status.value
     current_time = now or datetime.now(timezone.utc)
     if current_time.tzinfo is None:
         current_time = current_time.replace(tzinfo=timezone.utc)

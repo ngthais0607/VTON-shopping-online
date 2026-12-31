@@ -19,7 +19,7 @@ from app.features.products.variant_model import ProductVariant
 from app.features.users.model import User
 
 
-def _two_pending_orders(db_session) -> tuple[ProductVariant, int, int]:
+def _two_pending_orders(db_session, *, overdue=True) -> tuple[ProductVariant, int, int]:
     product = Product(
         name="Shared stock",
         price=20,
@@ -54,7 +54,8 @@ def _two_pending_orders(db_session) -> tuple[ProductVariant, int, int]:
             customer_name="Buyer",
             customer_phone="123",
             shipping_address="Address",
-            expires_at=datetime.now(timezone.utc) - timedelta(minutes=1),
+            expires_at=datetime.now(timezone.utc)
+            + timedelta(minutes=-1 if overdue else 30),
         )
         item = OrderItem(
             order=order,
@@ -77,7 +78,7 @@ def _two_pending_orders(db_session) -> tuple[ProductVariant, int, int]:
 
 
 def test_status_change_refreshes_shared_stock_after_another_order_paid(db_session):
-    variant, first_id, second_id = _two_pending_orders(db_session)
+    variant, first_id, second_id = _two_pending_orders(db_session, overdue=False)
     db_session.connection().exec_driver_sql(
         "UPDATE product_variants SET reserved_quantity = 1, sold_quantity = 1 WHERE id = ?",
         (variant.id,),
@@ -209,7 +210,8 @@ def test_expiration_locks_product_before_exact_order_rows(db_session):
     finally:
         event.remove(db_session, "do_orm_execute", record)
 
-    assert locked_tables == ["variant", "order", "order"]
+    # Each order is a transaction of its own: its variant first, then its row.
+    assert locked_tables == ["variant", "order", "variant", "order"]
 
 
 @pytest.mark.parametrize("change", ["paid", "extended"])

@@ -3,9 +3,12 @@ from datetime import datetime
 
 from sqlalchemy.orm import Session
 
-from app.features.orders.constants import OrderStatus
+from app.features.orders.constants import OrderPaymentMethod, OrderStatus
 from app.features.orders.domain import (
+    InvalidOrderTransition,
     apply_order_transition,
+    is_order_paid,
+    payment_deadline_passed,
 )
 from app.features.orders.model import Order, OrderItem, Payment
 from app.features.products.variant_model import ProductVariant
@@ -13,19 +16,19 @@ from app.features.products.variant_model import ProductVariant
 logger = logging.getLogger(__name__)
 
 
-def _lock_transition_variants(
-    db: Session, variant_ids: set[int]
-) -> dict[int, ProductVariant]:
-    locked: dict[int, ProductVariant] = {}
-    for vid in sorted(variant_ids):
-        locked[vid] = (
-            db.query(ProductVariant)
-            .filter(ProductVariant.id == vid)
-            .populate_existing()
-            .with_for_update()
-            .one()
-        )
-    return locked
+def _lock_variants(db: Session, variant_ids: set[int]) -> dict[int, ProductVariant]:
+    if not variant_ids:
+        return {}
+    # Checkout, status updates and product edits lock inventory in ID order.
+    variants = (
+        db.query(ProductVariant)
+        .filter(ProductVariant.id.in_(sorted(variant_ids)))
+        .order_by(ProductVariant.id)
+        .populate_existing()
+        .with_for_update()
+        .all()
+    )
+    return {variant.id: variant for variant in variants}
 
 
 def _resolve_and_lock_order_inventory(
@@ -39,7 +42,10 @@ def _resolve_and_lock_order_inventory(
             raise RuntimeError(f"Order item {item.id} has no variant_id")
         variant_ids.add(item.variant_id)
 
-    return _lock_transition_variants(db, variant_ids)
+    locked = _lock_variants(db, variant_ids)
+    if len(locked) != len(variant_ids):
+        raise RuntimeError("Order references missing inventory")
+    return locked
 
 
 def _record_paid(
@@ -50,16 +56,23 @@ def _record_paid(
     now: datetime,
 ) -> None:
     """Transition and record a receipt in the caller's locked transaction."""
+    if is_order_paid(order):
+        raise InvalidOrderTransition("Order is already paid")
+    if (
+        order.payment_method == OrderPaymentMethod.VIETQR.value
+        and order.status == OrderStatus.PENDING.value
+        and payment_deadline_passed(order, now)
+    ):
+        raise InvalidOrderTransition("The VietQR payment deadline has passed")
     apply_order_transition(order, OrderStatus.PAID, now)
-    if not any(payment.status == "paid" for payment in order.payments):
-        db.add(
-            Payment(
-                order=order,
-                provider=provider,
-                provider_transaction_id=transaction_id,
-                amount=order.total_amount,
-                currency=order.currency,
-                status="paid",
-                paid_at=order.paid_at,
-            )
+    db.add(
+        Payment(
+            order=order,
+            provider=provider,
+            provider_transaction_id=transaction_id,
+            amount=order.total_amount,
+            currency=order.currency,
+            status="paid",
+            paid_at=order.paid_at,
         )
+    )

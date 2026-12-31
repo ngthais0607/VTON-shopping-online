@@ -87,9 +87,15 @@ class FashnVtonEngine:
             async with asyncio.timeout(self._timeout):
                 output = await self._generate(images, category, garment_photo_type)
             return await asyncio.to_thread(_as_png, output)
-        except TimeoutError as error:
+        except (TimeoutError, httpx.TimeoutException) as error:
             raise VtonEngineError(
                 "FASHN did not answer in time", code="engine_timeout", retryable=True
+            ) from error
+        except httpx.HTTPStatusError as error:
+            if error.response.status_code == 429:
+                raise _rate_limited() from error
+            raise _failed(
+                f"FASHN returned HTTP {error.response.status_code}"
             ) from error
         except (httpx.HTTPError, ValueError, LookupError, TypeError) as error:
             raise _failed(f"FASHN call failed: {error.__class__.__name__}") from error
@@ -151,8 +157,15 @@ class FashnVtonEngine:
                     if event == "complete":
                         return json.loads(line[len("data:") :])[0]
                     if event == "error":
-                        # Includes an exhausted ZeroGPU quota.
-                        logger.warning("FASHN app error: %s", line[:200])
+                        # Gradio also emits "data: null" without a cause.
+                        # Never log raw provider content or infer quota from null.
+                        detail = line[len("data:") :].casefold()
+                        if "zerogpu" in detail and any(
+                            message in detail
+                            for message in ("quota exceeded", "exceeded your gpu quota")
+                        ):
+                            raise _rate_limited()
+                        logger.warning("FASHN reported a generation error")
                         raise _failed("FASHN could not generate the picture")
         raise _failed("FASHN closed the stream without a result")
 
@@ -174,6 +187,13 @@ def _invalid(message: str) -> VtonEngineError:
 
 def _failed(message: str) -> VtonEngineError:
     return VtonEngineError(message, code="engine_error", retryable=True)
+
+
+def _rate_limited() -> VtonEngineError:
+    # A queue retry would upload both photos again during the provider's limit.
+    return VtonEngineError(
+        "FASHN request limit reached", code="engine_rate_limited", retryable=False
+    )
 
 
 def _as_png(data: bytes) -> bytes:

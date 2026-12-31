@@ -9,6 +9,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -57,23 +58,20 @@ class ProductFilters(BaseModel):
 
     @field_validator("gender", "brand", "size", "color", mode="before")
     @classmethod
-    def normalize_multi_filter(cls, v: Any) -> list[str] | None:
-        if v is None:
-            return None
+    def normalize_multi_filter(cls, v: Any, info: ValidationInfo) -> list[str] | None:
         if isinstance(v, str):
-            parts = [p.strip() for p in v.split(",") if p.strip()]
-            return parts[:MAX_FILTER_VALUES] if parts else None
-        if isinstance(v, (list, tuple, set)):
-            res = []
-            for item in v:
-                if isinstance(item, str):
-                    for p in item.split(","):
-                        if p.strip():
-                            res.append(p.strip())
-                elif item is not None:
-                    res.append(str(item))
-            return res[:MAX_FILTER_VALUES] if res else None
-        return v
+            v = [v]
+        if not isinstance(v, (list, tuple, set)):
+            return v
+        # A brand or colour is free text: a comma belongs to the name.
+        is_name = info.field_name in ("brand", "color")
+        res = []
+        for item in v:
+            if item is None:
+                continue
+            parts = [str(item)] if is_name else str(item).split(",")
+            res.extend(p.strip() for p in parts if p.strip())
+        return res[:MAX_FILTER_VALUES] or None
 
 
 MAX_PRICE = 1_000_000_000_000

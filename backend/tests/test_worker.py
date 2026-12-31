@@ -1,11 +1,15 @@
 import asyncio
+import copy
+import logging
 import unittest.mock
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from arq.worker import Worker
 
+from app import vton_worker, worker
 from app.features.orders.model import Order, OrderItem
 from app.features.products.model import Product
 from app.features.users.model import User
@@ -81,7 +85,7 @@ async def test_send_order_confirmation_email_task(db_session):
         await send_order_confirmation_email_task({}, order.id)
         mock_send.assert_awaited_once()
         _, kwargs = mock_send.call_args
-        assert "Xác nhận đơn hàng" in kwargs["subject"]
+        assert "Order confirmation" in kwargs["subject"]
         assert kwargs["recipient"] == "worker1@example.com"
 
 
@@ -130,7 +134,7 @@ async def test_send_payment_received_email_task(db_session):
         await send_payment_received_email_task({}, order.id)
         mock_send.assert_awaited_once()
         _, kwargs = mock_send.call_args
-        assert "Xác nhận thanh toán" in kwargs["subject"]
+        assert "Payment received" in kwargs["subject"]
         assert kwargs["recipient"] == "worker2@example.com"
 
 
@@ -157,8 +161,32 @@ async def test_send_welcome_email_task(db_session):
         await send_welcome_email_task({}, user.id)
         mock_send.assert_awaited_once()
         _, kwargs = mock_send.call_args
-        assert "Chào mừng" in kwargs["subject"]
+        assert "Welcome" in kwargs["subject"]
         assert kwargs["recipient"] == "worker3@example.com"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("module", [worker, vton_worker])
+async def test_runs_missed_while_the_machine_slept_are_not_replayed(module):
+    """After a 58-hour sleep ARQ queued 7,000 missed runs, one per poll, and
+    shoppers' try-ons waited behind them."""
+    woke_up = datetime.now(timezone.utc)
+    jobs = [copy.copy(job) for job in module.WorkerSettings.cron_jobs]
+    for job in jobs:
+        job.next_run = woke_up - timedelta(hours=58)
+    enqueue = AsyncMock()
+    sleeper = SimpleNamespace(
+        cron_jobs=jobs,
+        pool=SimpleNamespace(enqueue_job=enqueue),
+        queue_name="queue",
+        timezone=timezone.utc,
+    )
+
+    for _ in range(10):
+        await Worker.run_cron(sleeper, woke_up, delay=0)
+
+    queued = [call.args[0] for call in enqueue.await_args_list]
+    assert sorted(queued) == sorted(job.name for job in jobs)
 
 
 @pytest.mark.anyio
@@ -169,6 +197,26 @@ async def test_cron_expire_pending_orders():
     ):
         await cron_expire_pending_orders({})
         mock_expire.assert_called_once()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("expired", "expected"),
+    [(0, []), (2, ["Expired pending orders count=2"])],
+)
+async def test_expiration_cron_logs_only_when_it_changed_something(
+    caplog, expired, expected
+):
+    # It runs every minute: a line per empty run would bury everything else.
+    with (
+        unittest.mock.patch("app.worker.SessionLocal"),
+        unittest.mock.patch("app.worker.expire_pending_orders", return_value=expired),
+        caplog.at_level(logging.INFO, logger="app.worker"),
+    ):
+        await cron_expire_pending_orders({})
+
+    messages = [r.getMessage() for r in caplog.records if r.name == "app.worker"]
+    assert messages == expected
 
 
 def test_expiration_only_changes_expired_vietqr_pending_orders(db_session):

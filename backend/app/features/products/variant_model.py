@@ -12,9 +12,15 @@ from sqlalchemy import (
     String,
     UniqueConstraint,
 )
+from sqlalchemy.dialects import mysql
 from sqlalchemy.orm import relationship
 
 from app.core.database import Base
+
+# MariaDB ignores accents by default, but "Đỏ" and "Đô" are two colours.
+COLOR_NAME = String(50).with_variant(
+    mysql.VARCHAR(50, collation="utf8mb4_uca1400_as_ci"), "mysql", "mariadb"
+)
 
 
 class ProductVariant(Base):
@@ -23,25 +29,30 @@ class ProductVariant(Base):
         UniqueConstraint(
             "product_id", "size", "color_name", name="uq_variants_product_size_color"
         ),
+        UniqueConstraint("sku", name="uq_product_variants_sku"),
+        CheckConstraint("price >= 0", name="ck_variants_price_non_negative"),
         CheckConstraint("stock_quantity >= 0", name="ck_variants_stock_non_negative"),
         CheckConstraint(
             "reserved_quantity >= 0", name="ck_variants_reserved_non_negative"
         ),
         CheckConstraint("sold_quantity >= 0", name="ck_variants_sold_non_negative"),
         CheckConstraint(
+            "reserved_quantity + sold_quantity <= stock_quantity",
+            name="ck_variants_reserved_sold_lte_stock",
+        ),
+        CheckConstraint(
             "reserved_quantity >= 0 AND sold_quantity >= 0 "
             "AND reserved_quantity + sold_quantity <= stock_quantity",
             name="ck_variants_inventory_bounds",
         ),
         Index("ix_product_variants_product_active", "product_id", "is_active"),
-        Index("ix_product_variants_sku", "sku"),
     )
 
-    id = Column(Integer, primary_key=True, index=True)
-    product_id = Column(Integer, ForeignKey("products.id"), nullable=False, index=True)
-    sku = Column(String(64), unique=True, nullable=False)
+    id = Column(Integer, primary_key=True)
+    product_id = Column(Integer, ForeignKey("products.id"), nullable=False)
+    sku = Column(String(64), nullable=False)
     size = Column(String(20), nullable=False, default="ONE_SIZE")
-    color_name = Column(String(50), nullable=False, default="Default")
+    color_name = Column(COLOR_NAME, nullable=False, default="Default")
     color_hex = Column(String(7), nullable=True)
     price = Column(Numeric(12, 2), nullable=True)
 
@@ -62,10 +73,10 @@ class ProductVariant(Base):
     def in_stock(self) -> bool:
         return self.available_stock > 0
 
-    is_active = Column(Boolean, default=True, index=True)
+    is_active = Column(Boolean, nullable=False, default=True, index=True)
 
     created_at = Column(
-        DateTime, default=lambda: datetime.now(timezone.utc), index=True
+        DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
     )
     updated_at = Column(
         DateTime,
@@ -86,7 +97,7 @@ class ProductVariant(Base):
 class InventoryAdjustment(Base):
     __tablename__ = "inventory_adjustments"
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     variant_id = Column(
         Integer,
         ForeignKey("product_variants.id", ondelete="CASCADE"),
@@ -105,6 +116,7 @@ class InventoryAdjustment(Base):
     )
     created_at = Column(
         DateTime(timezone=True),
+        nullable=False,
         default=lambda: datetime.now(timezone.utc),
         index=True,
     )

@@ -10,7 +10,7 @@ from app.integrations.email import SmtpEmailSender, render_email_template
 async def test_render_email_template():
     html = await render_email_template("welcome.html", {"user_name": "Test User"})
     assert "Test User" in html
-    assert "LuxeStore" in html
+    assert "TrueLook" in html
 
 
 @pytest.mark.asyncio

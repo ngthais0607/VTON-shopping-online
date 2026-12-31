@@ -1,4 +1,5 @@
 import os
+from datetime import datetime, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -27,6 +28,11 @@ os.environ["DEMO_AUTO_PAY_SECONDS"] = (
 os.environ["VIETQR_ACCOUNT_NO"] = "0000000000"
 os.environ["VIETQR_ACCOUNT_NAME"] = "TRUELOOK"
 os.environ["VIETQR_WEBHOOK_SECRET"] = "test-webhook-secret-32-chars-long-abc"
+# backend/.env points at a developer's running shop, whose worker runs every job tests queue.
+# Only CI brings a disposable Redis of its own.
+if os.environ.get("GITHUB_ACTIONS") != "true":
+    os.environ["REDIS_URL"] = "memory://"
+    os.environ["EMAILS_ENABLED"] = "false"
 
 # Import các thành phần của ứng dụng sau khi đã thiết lập biến môi trường
 from app.core.database import Base, get_db
@@ -103,6 +109,7 @@ def product_storage():
             self.put_payloads = []
             self.content_types = []
             self.deleted = []
+            self.written_at = {}
 
         def ensure_bucket(self):
             self.ensure_bucket_calls += 1
@@ -111,6 +118,18 @@ def product_storage():
             self.put_objects.append(object_name)
             self.put_payloads.append(stream.read())
             self.content_types.append(content_type)
+            self.written_at[object_name] = datetime.now(timezone.utc).replace(
+                tzinfo=None
+            )
+
+        def list_older(self, prefix, cutoff):
+            return [
+                name
+                for name, written_at in self.written_at.items()
+                if name.startswith(prefix)
+                and written_at < cutoff
+                and name not in self.deleted
+            ]
 
         def get(self, object_name):
             if object_name not in self.put_objects:

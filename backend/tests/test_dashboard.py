@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import event, update
+from sqlalchemy import event
 
 from app.features.orders.model import Order, OrderItem, Payment
 from app.features.products.model import Product
@@ -155,27 +155,9 @@ def test_recent_orders_are_bounded_newest_first_and_have_payment_status(db_sessi
     assert result[0].total == 34
     assert result[0].payment_status == "paid"
     assert result[1].payment_status == "pending"
-    assert result[2].payment_status == "failed"
+    assert result[2].payment_status == "expired"
     assert result[3].payment_status == "paid"
     assert query_count <= 2
-
-
-def test_recent_orders_endpoint_allows_legacy_null_created_at(
-    client, db_session, mock_admin_auth
-):
-    product = _product("Legacy product")
-    order = _order(product, "pending", 12, datetime.now(timezone.utc))
-    db_session.add(order)
-    db_session.flush()
-    db_session.execute(
-        update(Order).where(Order.id == order.id).values(created_at=None)
-    )
-    db_session.expire_all()
-
-    response = client.get("/api/v1/dashboard/recent-orders")
-
-    assert response.status_code == 200
-    assert response.json()[0]["created_at"] is None
 
 
 def test_recent_orders_support_cart_orders_without_legacy_summary(
@@ -242,6 +224,22 @@ def test_recent_orders_reads_summary_columns_and_only_latest_payment(db_session)
     assert len(statements) == 1
     assert "orders.customer_phone" not in statements[0].lower()
     assert "payments.amount" not in statements[0].lower()
+
+
+def test_low_stock_list_says_which_products_are_not_on_sale(db_session):
+    from app.features.dashboard.service import get_low_stock_products
+
+    db_session.add_all(
+        [_product("Draft", stock=0, active=False), _product("On sale", stock=1)]
+    )
+    db_session.flush()
+
+    result = get_low_stock_products(db_session, limit=20)
+
+    assert [(row.name, row.is_active) for row in result] == [
+        ("Draft", False),
+        ("On sale", True),
+    ]
 
 
 def test_low_stock_list_excludes_deleted_and_threshold(db_session):

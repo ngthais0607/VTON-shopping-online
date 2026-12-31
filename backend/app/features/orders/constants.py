@@ -14,3 +14,15 @@ class OrderStatus(str, Enum):
     DELIVERED = "delivered"
     CANCELLED = "cancelled"
     EXPIRED = "expired"
+
+
+# "pending" is no longer written, but orders may still hold such a receipt and close it.
+PAYMENT_STATUSES = (
+    "pending",
+    "paid",
+    "expired",
+    "cancelled",
+    "late_payment",
+    "duplicate_payment",
+    "amount_mismatch",
+)

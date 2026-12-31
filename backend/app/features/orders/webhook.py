@@ -1,20 +1,23 @@
 import hmac
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.errors import (
     AuthenticationError,
     BusinessRuleError,
     ResourceNotFoundError,
 )
 from app.core.schemas import Page
-from app.features.orders.constants import OrderStatus
+from app.features.dashboard.service import invalidate_dashboard_cache
+from app.features.orders.constants import OrderPaymentMethod, OrderStatus
 from app.features.orders.domain import (
+    apply_order_transition,
     is_order_paid,
+    payment_deadline_passed,
 )
 from app.features.orders.model import Order, Payment
 from app.features.orders.schemas import (
@@ -40,6 +43,36 @@ def _is_payment_transaction_uniqueness_error(exc: IntegrityError) -> bool:
         or ("duplicate entry" in msg and "provider" in msg)
         or ("unique constraint failed" in msg and "provider" in msg)
     )
+
+
+def _bank_time(
+    transacted_at: datetime | None, order: Order, now: datetime, settings: Settings
+) -> datetime:
+    """When the bank says the transfer happened, in UTC, or the receipt time.
+
+    Vietnamese gateways usually send local wall-clock time without an offset,
+    so a naive value is read in the configured provider offset, not as UTC.
+    """
+    if transacted_at is None:
+        return now
+    if transacted_at.tzinfo is None:
+        provider_tz = timezone(
+            timedelta(minutes=settings.vietqr_webhook_utc_offset_minutes)
+        )
+        transacted_at = transacted_at.replace(tzinfo=provider_tz)
+    transacted_at = transacted_at.astimezone(timezone.utc)
+    created_at = order.created_at
+    if created_at is not None and created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=timezone.utc)
+    # A time before the order existed or after receipt cannot be right (wrong
+    # offset or clock). Fall back to the receipt time rather than trust it.
+    if transacted_at > now or (created_at is not None and transacted_at < created_at):
+        logger.warning(
+            "VietQR transacted_at outside the order lifetime order=%s; using receipt time",
+            order.id,
+        )
+        return now
+    return transacted_at
 
 
 def process_vietqr_webhook(
@@ -154,166 +187,86 @@ def process_vietqr_webhook(
             order_ids=[existing_payment.order_id],
         )
 
-    current_time = datetime.now(timezone.utc)
-    total_expected = sum(order.total_amount for order in orders)
-    if to_vnd_amount(total_expected) != to_vnd_amount(payload.amount):
+    # Memos referencing multiple orders were rejected above.
+    order = orders[0]
+    if (
+        order.payment_method != OrderPaymentMethod.VIETQR.value
+        or order.currency != "VND"
+    ):
+        raise BusinessRuleError(
+            "This order does not accept VietQR payments",
+            code="invalid_payment_order_status",
+        )
+
+    # A timely bank transfer may arrive after the deadline. Only a pending
+    # reservation may be settled; never resurrect stock released by the worker.
+    now = datetime.now(timezone.utc)
+    paid_at = _bank_time(payload.transacted_at, order, now, settings)
+    if order.status == OrderStatus.PENDING.value:
+        for item in order.items:
+            item.variant = locked_variants.get(item.variant_id)
+        if payment_deadline_passed(order, paid_at):
+            apply_order_transition(order, OrderStatus.EXPIRED, now)
+
+    if to_vnd_amount(order.total_amount) != to_vnd_amount(payload.amount):
+        status = "amount_mismatch"
+        message = "Received amount recorded for manual reconciliation"
+    elif order.status in (OrderStatus.EXPIRED.value, OrderStatus.CANCELLED.value):
+        status = "late_payment"
+        message = "Order is expired or cancelled; recorded as late payment"
+    elif is_order_paid(order):
+        status = "duplicate_payment"
+        message = "Order has already been paid; recorded as duplicate payment"
+    elif order.status == OrderStatus.PENDING.value:
+        _record_paid(db, order, "vietqr", payload.transaction_id, paid_at)
+        status = "success"
+        message = "Payment processed successfully"
+    else:
+        raise BusinessRuleError(
+            f"Cannot process payment for order {order.id} in status '{order.status}'",
+            code="invalid_payment_order_status",
+        )
+
+    if status != "success":
         db.add(
             Payment(
-                order_id=orders[0].id,
+                order_id=order.id,
                 provider="vietqr",
                 provider_transaction_id=payload.transaction_id,
                 amount=payload.amount,
-                currency=orders[0].currency,
-                status="amount_mismatch",
-                paid_at=payload.transacted_at or current_time,
+                currency=order.currency,
+                status=status,
+                paid_at=paid_at,
             )
         )
-        try:
-            db.commit()
-        except IntegrityError as exc:
-            db.rollback()
-            if not _is_payment_transaction_uniqueness_error(exc):
-                raise
-            recorded = (
-                db.query(Payment)
-                .filter_by(
-                    provider="vietqr", provider_transaction_id=payload.transaction_id
-                )
-                .first()
-            )
-            if recorded is None:
-                raise
-            if recorded.order_id not in order_ids:
-                raise BusinessRuleError(
-                    "Transaction is already associated with another order",
-                    code="transaction_order_mismatch",
-                ) from exc
-            return VietQRWebhookResponse(
-                status="already_processed",
-                message="Transaction already recorded",
-                order_ids=order_ids,
-            )
-        return VietQRWebhookResponse(
-            status="amount_mismatch",
-            message="Received amount recorded for manual reconciliation",
-            order_ids=order_ids,
-        )
-    has_pending = False
-    has_late = False
-    has_duplicate = False
-    all_paid = True
-
-    for order in orders:
-        if order.status == OrderStatus.PENDING.value:
-            has_pending = True
-            all_paid = False
-            for item in order.items:
-                if item.variant_id:
-                    item.variant = locked_variants.get(item.variant_id)
-            _record_paid(db, order, "vietqr", payload.transaction_id, current_time)
-        elif order.status not in (
-            OrderStatus.EXPIRED.value,
-            OrderStatus.CANCELLED.value,
-        ) and is_order_paid(order):
-            # Order is already paid. Record duplicate payment without re-decrementing stock.
-            all_paid = False
-            has_duplicate = True
-            logger.warning(
-                "VietQR webhook received transaction %s for already-paid order %s",
-                payload.transaction_id,
-                order.id,
-            )
-            payment = Payment(
-                order_id=order.id,
-                provider="vietqr",
-                provider_transaction_id=payload.transaction_id,
-                amount=order.total_amount,
-                currency=order.currency,
-                status="duplicate_payment",
-                paid_at=current_time,
-            )
-            db.add(payment)
-        elif order.status in (OrderStatus.EXPIRED.value, OrderStatus.CANCELLED.value):
-            all_paid = False
-            has_late = True
-            logger.warning(
-                "VietQR webhook received for %s order %s (amount=%s, transaction_id=%s)",
-                order.status,
-                order.id,
-                payload.amount,
-                payload.transaction_id,
-            )
-            payment = Payment(
-                order_id=order.id,
-                provider="vietqr",
-                provider_transaction_id=payload.transaction_id,
-                amount=order.total_amount,
-                currency=order.currency,
-                status="late_payment",
-                paid_at=current_time,
-            )
-            db.add(payment)
-        else:
-            raise BusinessRuleError(
-                f"Cannot process payment for order {order.id} in status '{order.status}'",
-                code="invalid_payment_order_status",
-            )
-
     try:
         db.commit()
     except IntegrityError as exc:
         db.rollback()
-        if _is_payment_transaction_uniqueness_error(exc):
-            fresh_payment = (
-                db.query(Payment)
-                .filter(
-                    Payment.provider == "vietqr",
-                    Payment.provider_transaction_id == payload.transaction_id,
-                )
-                .first()
+        if not _is_payment_transaction_uniqueness_error(exc):
+            raise
+        recorded = (
+            db.query(Payment)
+            .filter_by(
+                provider="vietqr", provider_transaction_id=payload.transaction_id
             )
-            if fresh_payment:
-                if fresh_payment.order_id in order_ids:
-                    logger.info(
-                        "Resolved uniqueness conflict on transaction %s for order %s",
-                        payload.transaction_id,
-                        fresh_payment.order_id,
-                    )
-                    return VietQRWebhookResponse(
-                        status="already_processed",
-                        message="Transaction already processed",
-                        order_ids=order_ids,
-                    )
-                raise BusinessRuleError(
-                    f"Transaction {payload.transaction_id} is already associated with order {fresh_payment.order_id}",
-                    code="transaction_order_mismatch",
-                )
-        logger.error("Unhandled IntegrityError during VietQR webhook: %s", exc)
-        raise
-
-    if has_duplicate and not has_pending:
-        return VietQRWebhookResponse(
-            status="duplicate_payment",
-            message="Order has already been paid; recorded as duplicate payment",
-            order_ids=order_ids,
+            .first()
         )
-    if has_late and not has_pending:
-        return VietQRWebhookResponse(
-            status="late_payment",
-            message="Order is expired or cancelled; recorded as late payment",
-            order_ids=order_ids,
-        )
-    if all_paid:
+        if recorded is None:
+            raise
+        if recorded.order_id not in order_ids:
+            raise BusinessRuleError(
+                "Transaction is already associated with another order",
+                code="transaction_order_mismatch",
+            ) from exc
         return VietQRWebhookResponse(
             status="already_processed",
-            message="Order has already been paid",
+            message="Transaction already recorded",
             order_ids=order_ids,
         )
-    return VietQRWebhookResponse(
-        status="success",
-        message="Payment processed successfully",
-        order_ids=order_ids,
-    )
+
+    invalidate_dashboard_cache()
+    return VietQRWebhookResponse(status=status, message=message, order_ids=order_ids)
 
 
 def list_late_payments(

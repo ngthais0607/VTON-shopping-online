@@ -66,6 +66,22 @@ def test_reorder_rejects_order_that_is_still_open(client, db_session, mock_user_
     assert response.json()["code"] == "order_not_reorderable"
 
 
+def test_reorder_legacy_oversized_line_is_a_business_error(
+    client, db_session, mock_user_auth
+):
+    order, product = _expired_order(client, db_session, stock=120)
+    # Older carts could combine two 50-unit lines into a single order item.
+    order.items[0].quantity = 100
+    db_session.commit()
+
+    response = _reorder(client, order)
+
+    assert response.status_code == 400
+    assert response.json()["code"] == "order_not_reorderable"
+    assert db_session.query(Order).count() == 1
+    assert product.variants[0].reserved_quantity == 0
+
+
 def test_reorder_reports_out_of_stock_and_creates_nothing(
     client, db_session, mock_user_auth
 ):

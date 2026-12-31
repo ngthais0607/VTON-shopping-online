@@ -2,7 +2,14 @@
 
 import pytest
 
-from tests.rule_helpers import PRODUCTS, VARIANTS, assert_rejected, make_product
+from tests.rule_helpers import (
+    ORDERS,
+    PRODUCTS,
+    SHIPPING,
+    VARIANTS,
+    assert_rejected,
+    make_product,
+)
 
 
 def detail(client, pid):
@@ -115,6 +122,48 @@ def test_tiny_discounts_never_show_as_zero_percent(client, db_session, mock_admi
 
 
 STOCKED = [{"size": "M", "color_name": "Red", "stock_quantity": 5}]
+
+
+def test_inline_variant_follows_sale_price_unless_explicitly_overridden(
+    client, db_session, mock_admin_auth, mock_user_auth
+):
+    product, (inherited, fixed) = make_product(
+        client,
+        db_session,
+        active=True,
+        price=200000,
+        variants=[
+            *STOCKED,
+            {"size": "L", "color_name": "Red", "stock_quantity": 2, "price": 200000},
+        ],
+    )
+    sale = client.patch(
+        f"{PRODUCTS}/{product['id']}",
+        json={"price": 150000, "compare_at_price": 200000},
+    )
+    assert sale.status_code == 200
+    assert sale.json()["price_min"] == 150000
+    assert sale.json()["price_max"] == 200000
+    assert sale.json()["on_sale"] is True
+
+    lookup = client.get(f"{PRODUCTS}/variants/lookup?ids={inherited},{fixed}")
+    assert {v["id"]: v["price"] for v in lookup.json()} == {
+        inherited: 150000,
+        fixed: 200000,
+    }
+    order = client.post(
+        f"{ORDERS}/checkout-cart",
+        json={
+            **SHIPPING,
+            "items": [
+                {"variant_id": inherited, "quantity": 1},
+                {"variant_id": fixed, "quantity": 1},
+            ],
+            "payment_method": "cod",
+        },
+    )
+    assert order.status_code == 201, order.text
+    assert order.json()["total_amount"] == 350000
 
 
 def test_on_sale_filter_splits_the_catalogue(client, db_session, mock_admin_auth):

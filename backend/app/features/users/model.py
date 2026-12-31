@@ -8,7 +8,7 @@ from app.core.database import Base
 class User(Base):
     __tablename__ = "users"
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     first_name = Column(String(255), nullable=True)
     last_name = Column(String(255), nullable=True)
     username = Column(String(100), nullable=False, unique=True, index=True)
@@ -18,7 +18,7 @@ class User(Base):
     refresh_version = Column(BigInteger, nullable=False, default=0, server_default="0")
 
     created_at = Column(
-        DateTime, default=lambda: datetime.now(timezone.utc), index=True
+        DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
     )
     updated_at = Column(
         DateTime,
@@ -26,7 +26,7 @@ class User(Base):
         onupdate=lambda: datetime.now(timezone.utc),
     )
 
-    is_deleted = Column(Boolean, default=False, index=True)
+    is_deleted = Column(Boolean, nullable=False, default=False)
     deleted_at = Column(DateTime, nullable=True)
 
     @property

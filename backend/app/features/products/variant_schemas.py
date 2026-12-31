@@ -89,8 +89,11 @@ class VariantPatch(BaseModel):
 class VariantStockAdjustment(BaseModel):
     model_config = {"extra": "forbid"}
 
-    stock_quantity: int | None = Field(default=None, ge=0)
+    # Units in the shop right now, with those of orders not shipped yet.
+    counted_quantity: int | None = Field(default=None, ge=0)
     delta: int | None = None
+    # Every unit ever received, sold ones included. Not a count of the shelf.
+    stock_quantity: int | None = Field(default=None, ge=0)
     reason: str = Field(min_length=1, max_length=500)
 
 

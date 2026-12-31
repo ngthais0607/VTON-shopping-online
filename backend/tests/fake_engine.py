@@ -4,9 +4,11 @@ from io import BytesIO
 
 from PIL import Image
 
+from app.integrations.vton_engine import ENGINE_NAME
+
 
 class FakeVtonEngine:
-    name = "fake"
+    name = ENGINE_NAME
 
     async def run(
         self,

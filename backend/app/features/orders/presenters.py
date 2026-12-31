@@ -1,10 +1,12 @@
 import logging
+from datetime import datetime, timezone
 from decimal import Decimal
 
 from app.core.errors import (
     BusinessRuleError,
 )
 from app.features.orders.constants import OrderPaymentMethod, OrderStatus
+from app.features.orders.domain import is_order_paid, payment_deadline_passed
 from app.features.orders.model import Order
 from app.features.orders.schemas import (
     OrderItemResponse,
@@ -22,24 +24,17 @@ from app.integrations.vietqr import build_vietqr_instructions
 logger = logging.getLogger(__name__)
 
 
-def order_to_response(order: Order) -> OrderResponse:
+def _payment_status(order: Order) -> str:
+    # A subsequent reconciliation record must not mask a successful receipt.
+    if is_order_paid(order):
+        return "paid"
+    if order.status in (OrderStatus.CANCELLED.value, OrderStatus.EXPIRED.value):
+        return order.status
     payments = getattr(order, "payments", []) or []
-    payment = payments[-1] if payments else None
-    if payment and payment.status == "paid":
-        payment_status = "paid"
-    elif order.status == OrderStatus.PAID.value or (
-        hasattr(order, "paid_at") and order.paid_at is not None
-    ):
-        payment_status = "paid"
-    elif order.status == OrderStatus.CANCELLED.value:
-        payment_status = "cancelled"
-    elif order.status == OrderStatus.EXPIRED.value:
-        payment_status = "expired"
-    elif payment:
-        payment_status = payment.status
-    else:
-        payment_status = "pending"
+    return payments[-1].status if payments else "pending"
 
+
+def order_to_response(order: Order) -> OrderResponse:
     order_items = getattr(order, "items", []) or []
     items_res = [
         OrderItemResponse(
@@ -64,9 +59,7 @@ def order_to_response(order: Order) -> OrderResponse:
         if len(order_items) == 1:
             product_name = first_item.product_name
         else:
-            product_name = (
-                f"{first_item.product_name} và {len(order_items) - 1} sản phẩm khác"
-            )
+            product_name = f"{first_item.product_name} and {len(order_items) - 1} more"
         unit_price = first_item.unit_price
         quantity = sum(i.quantity for i in order_items)
     else:
@@ -99,7 +92,12 @@ def order_to_response(order: Order) -> OrderResponse:
         shipping_address=order.shipping_address,
         notes=order.notes,
         payment_method=OrderPaymentMethod(order.payment_method),
-        payment_status=payment_status,
+        payment_status=_payment_status(order),
+        payment_memo=(
+            generate_order_payment_memo(order.id)
+            if order.payment_method == OrderPaymentMethod.VIETQR.value
+            else None
+        ),
         expires_at=order.expires_at,
         paid_at=order.paid_at,
         created_at=order.created_at,
@@ -114,17 +112,19 @@ def _vietqr_response(order: Order) -> VietQRResponse:
 
 
 def _build_public_tracking_response(order: Order) -> PublicTrackingResponse:
-    paid = (
-        order.status == OrderStatus.PAID.value
-        or (hasattr(order, "status") and order.status == OrderStatus.PAID)
-        or (getattr(order, "paid_at", None) is not None)
-    )
+    payment_status = _payment_status(order)
+    paid = payment_status == "paid"
     is_confirmed = order.status == OrderStatus.CONFIRMED.value
     is_shipped = order.status in {
         OrderStatus.SHIPPED.value,
         OrderStatus.DELIVERED.value,
     }
     is_delivered = order.status == OrderStatus.DELIVERED.value
+    # Only a payment event carries a transaction id; an administrator's does not.
+    paid_by_event = any(
+        payment.status == "paid" and payment.provider_transaction_id
+        for payment in order.payments
+    )
 
     timeline = [
         TrackingStep(
@@ -142,9 +142,11 @@ def _build_public_tracking_response(order: Order) -> PublicTrackingResponse:
                 else "Order Confirmed"
             ),
             description=(
-                "VietQR bank transfer verified by an administrator."
-                if order.payment_method != OrderPaymentMethod.COD.value
-                else "Cash on delivery order confirmed for fulfillment."
+                "Cash on delivery order confirmed for fulfillment."
+                if order.payment_method == OrderPaymentMethod.COD.value
+                else "VietQR transfer received and matched to this order."
+                if paid_by_event
+                else "VietQR bank transfer verified by an administrator."
             ),
             completed=paid or is_confirmed or is_shipped or is_delivered,
             timestamp=order.paid_at
@@ -192,21 +194,12 @@ def _build_public_tracking_response(order: Order) -> PublicTrackingResponse:
             )
         )
 
-    payments = getattr(order, "payments", []) or []
-    payment = payments[-1] if payments else None
-    if payment:
-        payment_status = payment.status
-    elif order.status == OrderStatus.PAID.value:
-        payment_status = "paid"
-    elif order.status == OrderStatus.EXPIRED.value:
-        payment_status = "failed"
-    else:
-        payment_status = "pending"
-
     vietqr_data = None
     if (
         order.payment_method == OrderPaymentMethod.VIETQR.value
         and order.status == OrderStatus.PENDING.value
+        and not paid
+        and not payment_deadline_passed(order, datetime.now(timezone.utc))
     ):
         vietqr_data = _vietqr_response(order)
 

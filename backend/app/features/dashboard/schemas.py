@@ -27,6 +27,7 @@ class RecentOrderSummary(BaseModel):
 class LowStockProductSummary(BaseModel):
     id: int
     name: str
+    is_active: bool
     stock_quantity: int
     reserved_quantity: int
     sold_quantity: int

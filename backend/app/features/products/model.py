@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from sqlalchemy import (
     JSON,
     Boolean,
+    CheckConstraint,
     Column,
     DateTime,
     ForeignKey,
@@ -20,7 +21,7 @@ from sqlalchemy.orm import column_property, relationship
 
 from app.core.database import Base
 from app.core.slug import slugify
-from app.features.products.variant_model import ProductVariant  # noqa: F401
+from app.features.products.variant_model import COLOR_NAME, ProductVariant  # noqa: F401
 
 
 def _generate_default_product_slug(context):
@@ -35,10 +36,17 @@ def _generate_default_product_slug(context):
 
 class Product(Base):
     __tablename__ = "products"
-    __table_args__ = (Index("ix_products_gender_active", "gender", "is_active"),)
+    __table_args__ = (
+        CheckConstraint("price >= 0", name="ck_products_price_non_negative"),
+        CheckConstraint(
+            "compare_at_price >= 0", name="ck_products_compare_at_price_non_negative"
+        ),
+        Index("ix_products_gender_active", "gender", "is_active"),
+        Index("ix_products_cat_active_price", "category_id", "is_active", "price"),
+    )
 
-    id = Column(Integer, primary_key=True, index=True)
-    name = Column(String(255), nullable=False, index=True)
+    id = Column(Integer, primary_key=True)
+    name = Column(String(255), nullable=False)
     slug = Column(
         String(255),
         unique=True,
@@ -46,10 +54,10 @@ class Product(Base):
         index=True,
         default=_generate_default_product_slug,
     )
-    price = Column(Numeric(12, 2), nullable=False, index=True)
+    price = Column(Numeric(12, 2), nullable=False)
     # Original ("was") price shown struck through; the product is on sale while it is above the current price.
     compare_at_price = Column(Numeric(12, 2), nullable=True)
-    description = Column(String(1000), nullable=True)
+    description = Column(String(2000), nullable=True)
 
     brand = Column(String(100), nullable=True)
     gender = Column(String(20), nullable=False, default="unisex")
@@ -58,13 +66,11 @@ class Product(Base):
     care_instructions = Column(String(500), nullable=True)
     size_chart = Column(JSON, nullable=True)
 
-    category_id = Column(
-        Integer, ForeignKey("categories.id"), nullable=True, index=True
-    )
+    category_id = Column(Integer, ForeignKey("categories.id"), nullable=True)
     category = relationship("Category", back_populates="products")
 
     currency = Column(String(10), nullable=False, default="VND")
-    is_active = Column(Boolean, default=True, index=True)
+    is_active = Column(Boolean, nullable=False, default=True)
     vton_enabled = Column(Boolean, nullable=False, default=True, server_default=true())
 
     @property
@@ -183,7 +189,11 @@ class Product(Base):
         return self._review_count or 0
 
     variants = relationship(
-        "ProductVariant", back_populates="product", cascade="all, delete-orphan"
+        "ProductVariant",
+        back_populates="product",
+        cascade="all, delete-orphan",
+        # The product page opens on the first one; without this an index decides which.
+        order_by="ProductVariant.id",
     )
     images = relationship(
         "ProductImage",
@@ -198,7 +208,7 @@ class Product(Base):
     )
 
     created_at = Column(
-        DateTime, default=lambda: datetime.now(timezone.utc), index=True
+        DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
     )
     updated_at = Column(
         DateTime,
@@ -206,19 +216,19 @@ class Product(Base):
         onupdate=lambda: datetime.now(timezone.utc),
     )
 
-    is_deleted = Column(Boolean, default=False, index=True)
+    is_deleted = Column(Boolean, nullable=False, default=False)
     deleted_at = Column(DateTime, nullable=True)
 
 
 class ProductImage(Base):
     __tablename__ = "product_images"
 
-    id = Column(String(100), primary_key=True, index=True)
-    product_id = Column(Integer, ForeignKey("products.id"), nullable=False, index=True)
-    object_name = Column(String(255), nullable=False)
+    id = Column(String(255), primary_key=True)
+    product_id = Column(Integer, ForeignKey("products.id"), nullable=False)
+    object_name = Column(String(500), nullable=False)
     sort_order = Column(Integer, default=0, nullable=False)
     is_primary = Column(Boolean, default=False, nullable=False)
-    color_name = Column(String(50), nullable=True)
+    color_name = Column(COLOR_NAME, nullable=True)
     kind = Column(String(30), default="model_photo", nullable=False)
 
     product = relationship("Product", back_populates="images")
@@ -230,19 +240,25 @@ class ProductReview(Base):
         UniqueConstraint(
             "user_id", "product_id", name="uq_product_reviews_user_product"
         ),
+        CheckConstraint(
+            "rating BETWEEN 1 AND 5", name="ck_product_reviews_rating_range"
+        ),
     )
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     product_id = Column(Integer, ForeignKey("products.id"), nullable=False, index=True)
-    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     rating = Column(Integer, nullable=False, default=5)
     title = Column(String(255), nullable=True)
     comment = Column(String(1000), nullable=True)
     fit_feedback = Column(String(20), nullable=True)
-    is_verified_purchase = Column(Boolean, default=False, index=True)
+    is_verified_purchase = Column(Boolean, nullable=False, default=False, index=True)
 
     created_at = Column(
-        DateTime, default=lambda: datetime.now(timezone.utc), index=True
+        DateTime,
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        index=True,
     )
 
     product = relationship("Product", back_populates="reviews")

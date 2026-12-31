@@ -1,3 +1,5 @@
+from sqlalchemy import event
+
 from app.features.orders.domain import OrderStatus
 from app.features.orders.model import Order, OrderItem
 from app.features.products.model import Product
@@ -173,6 +175,56 @@ def test_delete_variant_soft_deactivates_if_orders_exist(
 
     db_session.refresh(variant)
     assert variant.is_active is False  # Soft deactivated
+
+
+def test_deleting_a_best_seller_does_not_load_its_order_lines(
+    client, db_session, mock_admin_auth
+):
+    product = Product(name="Best seller", slug="best-seller", price=1000)
+    db_session.add(product)
+    db_session.flush()
+    variant = ProductVariant(product_id=product.id, sku="best-M", stock_quantity=5)
+    order = Order(
+        customer_name="Customer",
+        customer_phone="0123456789",
+        shipping_address="Address",
+        payment_method="cod",
+        status=OrderStatus.DELIVERED,
+        total_amount=3000,
+    )
+    db_session.add_all([variant, order])
+    db_session.flush()
+    db_session.add_all(
+        OrderItem(
+            order_id=order.id,
+            product_id=product.id,
+            variant_id=variant.id,
+            sku=variant.sku,
+            size="M",
+            color_name="Black",
+            product_name=product.name,
+            unit_price=1000,
+            quantity=1,
+            subtotal=1000,
+        )
+        for _ in range(3)
+    )
+    db_session.commit()
+    variant_id = variant.id
+    db_session.expunge_all()
+    loaded = []
+
+    def count(target, _context):
+        loaded.append(target)
+
+    event.listen(OrderItem, "load", count)
+    try:
+        assert client.delete(f"/api/v1/variants/{variant_id}").status_code == 204
+    finally:
+        event.remove(OrderItem, "load", count)
+
+    assert db_session.get(ProductVariant, variant_id).is_active is False
+    assert loaded == []
 
 
 def test_delete_variant_hard_deletes_if_no_orders(client, db_session, mock_admin_auth):

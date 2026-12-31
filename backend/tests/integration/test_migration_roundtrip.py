@@ -27,11 +27,13 @@ def test_alembic_roundtrip_two_cycles():
     inspector = inspect(engine)
     assert "order_items" not in inspector.get_table_names()
     assert "orders" not in inspector.get_table_names()
+    assert "order_checkout_requests" not in inspector.get_table_names()
 
     command.upgrade(alembic_cfg, "head")
     inspector = inspect(engine)
     assert "order_items" in inspector.get_table_names()
     assert "orders" in inspector.get_table_names()
+    assert "order_checkout_requests" in inspector.get_table_names()
     assert "products" in inspector.get_table_names()
 
     # Cycle 2: verify idempotence
@@ -43,3 +45,4 @@ def test_alembic_roundtrip_two_cycles():
     inspector = inspect(engine)
     assert "order_items" in inspector.get_table_names()
     assert "product_reviews" in inspector.get_table_names()
+    assert "order_checkout_requests" in inspector.get_table_names()

@@ -7,29 +7,13 @@ LOWER = "lower"
 OVERALL = "overall"
 CLOTH_TYPES = (UPPER, LOWER, OVERALL)
 
+# Three garment groups: tops (outerwear counts as a top), bottoms, dresses & skirts.
+# A subcategory inherits its parent's group.
 CATEGORY_CLOTH_TYPES: dict[str, str] = {
     "tops": UPPER,
     "outerwear": UPPER,
     "bottoms": LOWER,
     "dresses-skirts": OVERALL,
-    "ao-thun": UPPER,
-    "ao-so-mi": UPPER,
-    "ao-polo": UPPER,
-    "ao-blazer": UPPER,
-    "ao-hoodie": UPPER,
-    "ao-khoac-bomber": UPPER,
-    "quan-jeans": LOWER,
-    "quan-tay": LOWER,
-    "quan-short": LOWER,
-    "chan-vay-chu-a": LOWER,
-    "dam-dang-xoe": OVERALL,
-    "dam-da-hoi": OVERALL,
-}
-# "vay-dam" is deliberately absent: it mixes skirts (lower) and dresses (overall).
-PARENT_CLOTH_TYPES: dict[str, str] = {
-    "ao": UPPER,
-    "ao-khoac": UPPER,
-    "quan": LOWER,
 }
 
 GARMENT_KINDS = ("vton_garment", "flat_lay", "catalog")
@@ -53,7 +37,7 @@ def cloth_type_for_category(category) -> str | None:
         return mapped
     parent = getattr(category, "parent", None)
     if parent is not None:
-        return PARENT_CLOTH_TYPES.get(parent.slug)
+        return CATEGORY_CLOTH_TYPES.get(parent.slug)
     return None
 
 

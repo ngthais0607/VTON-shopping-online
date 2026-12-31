@@ -6,6 +6,7 @@ therefore marks a latent bug (see docs / fix plan), not a broken test.
 """
 
 import asyncio
+import threading
 from datetime import timedelta
 from io import BytesIO
 
@@ -13,6 +14,7 @@ import pytest
 from PIL import Image
 
 from app.core.config import get_settings
+from app.features.products.model import ProductImage
 from app.features.vton import service
 from app.features.vton.model import VtonTask
 from app.integrations.vton_engine import (
@@ -124,6 +126,37 @@ def test_idempotency_key_reused_for_other_product_is_not_silently_replayed(
     ), "key reuse with a different product silently returned the old task"
 
 
+@pytest.mark.parametrize("change", ["garment", "person", "purged"])
+def test_replay_cannot_substitute_another_photo_or_erased_task(
+    client, db_session, mock_user_auth, queue, tee, change
+):
+    db_session.add(
+        ProductImage(
+            id="blue-photo",
+            product_id=tee.product.id,
+            object_name="products/demo/blue.png",
+            kind="model_photo",
+        )
+    )
+    db_session.commit()
+    headers = {"Idempotency-Key": "retry-photo"}
+    first = _post(client, tee, headers=headers, image_id="img-tee-do")
+    assert first.status_code == 202
+    task_id = first.json()["id"]
+    if change == "purged":
+        assert client.delete(f"/api/v1/vton/tasks/{task_id}").status_code == 204
+    replay = _post(
+        client,
+        tee,
+        headers=headers,
+        image_id="blue-photo" if change == "garment" else "img-tee-do",
+        payload=png_bytes(color=(1, 2, 3)) if change == "person" else png_bytes(),
+    )
+    assert replay.status_code == 409
+    assert replay.json()["code"] == "idempotency_key_conflict"
+    assert len(queue.calls) == 1
+
+
 # --- 3. purge leaves orphan objects when storage.delete fails -----------------
 
 
@@ -208,7 +241,7 @@ def test_unexpected_engine_exception_is_retried_once(
     client, db_session, mock_user_auth, queue, product_storage, tee, exc
 ):
     class Raises:
-        name = "x"
+        name = FakeVtonEngine.name
 
         async def run(self, *_):
             raise exc
@@ -224,7 +257,7 @@ def test_engine_returning_garbage_bytes_fails_cleanly(
     client, db_session, mock_user_auth, queue, product_storage, tee
 ):
     class Garbage:
-        name = "x"
+        name = FakeVtonEngine.name
 
         async def run(self, *_):
             return b"not an image"
@@ -331,7 +364,7 @@ def test_duplicate_job_delivery_runs_engine_once(
     calls = []
 
     class Counting:
-        name = "x"
+        name = FakeVtonEngine.name
 
         async def run(self, person, garment, cloth_type, *_):
             calls.append(1)
@@ -368,7 +401,7 @@ def test_late_success_does_not_overwrite_a_cancelled_task(
     """User deletes while the engine is running (race window after status check)."""
 
     class SlowThenDelete:
-        name = "x"
+        name = FakeVtonEngine.name
 
         async def run(self, person, garment, cloth_type, *_):
             out = await FakeVtonEngine().run(person, garment, cloth_type)
@@ -388,6 +421,130 @@ def test_late_success_does_not_overwrite_a_cancelled_task(
     assert not (task.status == "succeeded" and task.purged_at is not None), (
         "worker resurrected a purged task as 'succeeded' and stored a result "
         "object after the user erased it"
+    )
+
+
+@pytest.mark.parametrize("late", ["success", "error", "retry", "after_success"])
+def test_recovered_attempt_owns_its_state_and_result(
+    client, db_session, mock_user_auth, queue, product_storage, tee, late
+):
+    settings = get_settings()
+    task_id = _post(client, tee).json()["id"]
+
+    class Slow:
+        name = FakeVtonEngine.name
+
+        async def run(self, *_):
+            task = db_session.get(VtonTask, task_id)
+            task.started_at = service.utcnow() - timedelta(
+                minutes=settings.vton_stale_processing_minutes + 1
+            )
+            db_session.commit()
+            vton_jobs.recover_vton_tasks(db_session, settings)
+            if late == "after_success":
+                assert (
+                    await vton_jobs.process_vton_task(
+                        db_session, product_storage, FakeVtonEngine(), settings, task_id
+                    )
+                    == "succeeded"
+                )
+            else:
+                assert vton_jobs._claim(db_session, task_id, settings) is not None
+            if late in ("error", "retry"):
+                raise VtonEngineError(
+                    "late failure", code="engine_error", retryable=late == "retry"
+                )
+            return png_bytes()
+
+    outcome = _run_job(db_session, product_storage, task_id, Slow())
+    db_session.expire_all()
+    task = db_session.get(VtonTask, task_id)
+    assert task.attempts == 2
+    if late == "after_success":
+        assert task.status == "succeeded"
+        assert task.result_object not in product_storage.deleted
+        assert product_storage.get(task.result_object) != png_bytes()
+    else:
+        assert task.status == "processing"
+        assert task.result_object is None
+    assert outcome == "skipped"
+
+
+# --- the worker is stopped while it works (docker compose stop, restart, --build) ---
+
+
+class StoppedWhileDrawing:
+    """ARQ answers SIGTERM by cancelling the running job."""
+
+    name = FakeVtonEngine.name
+
+    async def run(self, *_):
+        asyncio.current_task().cancel()
+        await asyncio.sleep(0)
+
+
+def test_stopping_the_worker_hands_the_task_back_at_once(
+    client, db_session, mock_user_auth, queue, product_storage, tee
+):
+    task_id = _post(client, tee).json()["id"]
+    # ARQ has to see the cancellation: that is how it knows to run the job again.
+    with pytest.raises(asyncio.CancelledError):
+        _run_job(db_session, product_storage, task_id, StoppedWhileDrawing())
+    db_session.expire_all()
+    task = db_session.get(VtonTask, task_id)
+    assert (task.status, task.error_code) == ("queued", "worker_stopped"), (
+        "left in 'processing', the shopper is blocked until the stale threshold"
+    )
+    assert _run_job(db_session, product_storage, task_id) == "succeeded"
+
+
+def test_a_task_stopped_on_its_last_attempt_frees_the_shopper(
+    client, db_session, mock_user_auth, queue, product_storage, tee
+):
+    task_id = _post(client, tee).json()["id"]
+    for _ in range(get_settings().vton_max_attempts):
+        with pytest.raises(asyncio.CancelledError):
+            _run_job(db_session, product_storage, task_id, StoppedWhileDrawing())
+    db_session.expire_all()
+    task = db_session.get(VtonTask, task_id)
+    assert (task.status, task.error_code) == ("failed", "worker_stopped")
+    assert _post(client, tee).status_code == 202
+
+
+def test_a_finished_picture_is_kept_when_the_worker_stops_during_the_upload(
+    client, db_session, mock_user_auth, queue, product_storage, tee
+):
+    task_id = _post(client, tee).json()["id"]
+    stopped = threading.Event()
+
+    class Drawn(FakeVtonEngine):
+        async def run(self, *args):
+            loop, job = asyncio.get_running_loop(), asyncio.current_task()
+
+            def stop():
+                job.cancel()
+                stopped.set()
+
+            self.stop_worker = lambda: loop.call_soon_threadsafe(stop)
+            return await super().run(*args)
+
+    engine, real_put = Drawn(), product_storage.put
+
+    def put(name, stream, content_type):
+        engine.stop_worker()
+        assert stopped.wait(5)
+        real_put(name, stream, content_type)
+
+    product_storage.put = put
+    try:
+        _run_job(db_session, product_storage, task_id, engine)
+    except asyncio.CancelledError:
+        pass
+    db_session.expire_all()
+    task = db_session.get(VtonTask, task_id)
+    stored = [n for n in product_storage.put_objects if n.startswith("vton/results/")]
+    assert (task.status, stored) == ("succeeded", [task.result_object]), (
+        "the drawn picture was thrown away and its private file is never deleted"
     )
 
 

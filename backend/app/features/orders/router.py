@@ -63,12 +63,24 @@ def checkout_cart(
     request: Request,
     command: CheckoutCommand,
     background_tasks: BackgroundTasks,
+    idempotency_key: str | None = Header(
+        default=None,
+        alias="Idempotency-Key",
+        min_length=1,
+        max_length=64,
+        pattern=r"\S",
+    ),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     queue: TaskQueue = Depends(get_task_queue),
 ):
     return service.checkout_cart(
-        db, current_user, command, queue, background_tasks=background_tasks
+        db,
+        current_user,
+        command,
+        queue,
+        background_tasks=background_tasks,
+        idempotency_key=idempotency_key,
     )
 
 

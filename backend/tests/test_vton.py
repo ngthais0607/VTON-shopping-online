@@ -1,6 +1,8 @@
 import asyncio
+import time
 from datetime import timedelta
 from io import BytesIO
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
@@ -8,6 +10,7 @@ from PIL import Image
 
 from app.core.config import get_settings
 from app.core.rate_limiter import limiter
+from app.core.security import get_current_user
 from app.features.categories.model import Category
 from app.features.products.model import ProductImage
 from app.features.vton import service
@@ -72,7 +75,7 @@ def _category(db, slug, parent=None):
 
 @pytest.fixture
 def tee(db_session, product_storage):
-    category = _category(db_session, "ao-thun")
+    category = _category(db_session, "tops")
     product = make_product(
         db_session,
         name="Vton Tee",
@@ -102,6 +105,12 @@ def tee(db_session, product_storage):
 def _post(client, tee, **overrides):
     data = {"product_id": str(tee.product.id), "variant_id": str(tee.variant.id)}
     data["consent"] = overrides.pop("consent", "true")
+    if "processor_key" in overrides:
+        data["processor_key"] = overrides.pop("processor_key")
+    else:
+        data["processor_key"] = (
+            client.get("/api/v1/vton/quota").json().get("processor_key", "")
+        )
     if "image_id" in overrides:
         data["image_id"] = overrides.pop("image_id")
     files = {
@@ -123,15 +132,25 @@ def _post(client, tee, **overrides):
 
 
 def test_category_mapping_is_explicit_and_unsupported_by_default(db_session):
-    parent = _category(db_session, "vay-dam")
-    dress = _category(db_session, "dam-da-hoi", parent)
-    other = _category(db_session, "phu-kien-khac", parent)
-    unknown_parent = _category(db_session, "ao")
-    custom_child = _category(db_session, "ao-ba-lo", unknown_parent)
+    tops = _category(db_session, "tops")
+    outerwear = _category(db_session, "outerwear")
+    bottoms = _category(db_session, "bottoms")
+    dresses = _category(db_session, "dresses-skirts")
+    child_of_tops = _category(db_session, "ao-ba-lo", tops)
+    accessories = _category(db_session, "phu-kien")
+    child_of_unknown = _category(db_session, "khan-choang", accessories)
+    legacy = _category(db_session, "ao-thun")
 
-    assert cloth_type_for_category(dress) == "overall"
-    assert cloth_type_for_category(custom_child) == "upper"
-    assert cloth_type_for_category(other) is None
+    assert cloth_type_for_category(tops) == "upper"
+    assert cloth_type_for_category(outerwear) == "upper"
+    assert cloth_type_for_category(bottoms) == "lower"
+    assert cloth_type_for_category(dresses) == "overall"
+    # A subcategory inherits its parent's group.
+    assert cloth_type_for_category(child_of_tops) == "upper"
+    # Only the garment groups are supported; old product-type slugs are not.
+    assert cloth_type_for_category(accessories) is None
+    assert cloth_type_for_category(child_of_unknown) is None
+    assert cloth_type_for_category(legacy) is None
     assert cloth_type_for_category(None) is None
 
 
@@ -201,11 +220,65 @@ def test_admin_switch_hides_try_on_for_a_product(client, db_session, tee):
     assert off.json()["reason"] == "disabled_by_admin"
 
 
+@pytest.mark.usefixtures("mock_admin_auth")
+def test_admin_sees_what_a_draft_still_needs(client, db_session, tee):
+    tee.product.is_active = False
+    db_session.query(ProductImage).delete()
+    db_session.commit()
+    url = f"/api/v1/vton/products/{tee.product.id}/eligibility"
+
+    no_photo = client.get(url)
+    assert no_photo.status_code == 200
+    assert no_photo.json()["reason"] == "garment_image_missing"
+
+    db_session.add(
+        ProductImage(
+            id="img-draft",
+            product_id=tee.product.id,
+            object_name=tee.garment,
+            kind="flat_lay",
+        )
+    )
+    db_session.commit()
+    ready = client.get(url).json()
+    assert (ready["eligible"], ready["reason"]) == (False, "product_hidden")
+
+
+@pytest.mark.usefixtures("mock_admin_auth")
+def test_admin_sees_that_a_product_without_variants_is_hidden(client, db_session, tee):
+    url = f"/api/v1/vton/products/{tee.product.id}/eligibility"
+    assert client.get(url).json()["eligible"] is True
+    tee.variant.is_active = False
+    db_session.commit()
+    assert client.get(url).json()["reason"] == "product_hidden"
+
+
+@pytest.mark.usefixtures("mock_user_auth")
+def test_shopper_learns_nothing_about_a_draft(client, db_session, tee):
+    tee.product.is_active = False
+    db_session.commit()
+    draft = client.get(f"/api/v1/vton/products/{tee.product.id}/eligibility")
+    assert draft.status_code == 404
+    assert draft.json()["code"] == "product_not_found"
+
+
+def test_admin_cannot_start_a_try_on_for_a_draft(
+    client, db_session, mock_admin_auth, monkeypatch, queue, tee
+):
+    monkeypatch.setitem(
+        client.app.dependency_overrides, get_current_user, lambda: mock_admin_auth
+    )
+    tee.product.is_active = False
+    db_session.commit()
+    assert _post(client, tee).status_code == 404
+    assert queue.calls == []
+
+
 def test_cloth_types_setting_limits_try_on(client, db_session, monkeypatch, tee):
     jeans = make_product(
         db_session,
         name="Vton Jeans",
-        category_id=_category(db_session, "quan-jeans").id,
+        category_id=_category(db_session, "bottoms").id,
     )
     db_session.add(
         ProductImage(
@@ -368,6 +441,67 @@ def test_enqueue_failure_keeps_durable_task_for_recovery(
     assert vton_jobs.recover_vton_tasks(db_session, get_settings()) == [task.id]
 
 
+def test_a_silent_redis_does_not_keep_the_shopper_waiting(
+    client, mock_user_auth, queue, tee, monkeypatch
+):
+    """ARQ keeps trying to connect for seconds; the task is already saved by then."""
+
+    async def still_connecting(*_args, **_kwargs):
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(service, "ENQUEUE_TIMEOUT_SECONDS", 0.05, raising=False)
+    queue.enqueue = still_connecting
+    started = time.monotonic()
+    assert _post(client, tee).status_code == 202
+    assert time.monotonic() - started < 3
+
+
+@pytest.mark.parametrize("failure", ["refuses", "hangs"])
+def test_a_photo_store_that_is_down_gives_a_clear_error_soon(
+    client,
+    db_session,
+    mock_user_auth,
+    queue,
+    product_storage,
+    tee,
+    monkeypatch,
+    failure,
+):
+    """The MinIO client alone keeps trying for about half a minute."""
+    stuck = Event()
+
+    def put(*_args):
+        if failure == "hangs":
+            stuck.wait(5)
+        raise OSError("no answer from the photo store")
+
+    monkeypatch.setattr(service, "UPLOAD_TIMEOUT_SECONDS", 0.05, raising=False)
+    product_storage.put = put
+    started = time.monotonic()
+    try:
+        response = _post(client, tee)
+    finally:
+        stuck.set()
+
+    assert time.monotonic() - started < 3
+    assert response.status_code == 503
+    assert response.json()["code"] == "vton_storage_unavailable"
+    assert db_session.query(VtonTask).count() == 0
+    assert queue.calls == []
+
+
+def test_a_refused_submission_leaves_no_photo_behind(
+    client, mock_user_auth, queue, product_storage, tee
+):
+    first = _post(client, tee).json()["id"]
+    refused = _post(client, tee)
+
+    assert refused.json()["code"] == "vton_task_in_progress"
+    kept = set(product_storage.put_objects) - set(product_storage.deleted)
+    photos = [name for name in kept if name.startswith("vton/people/")]
+    assert photos == [f"vton/people/{first}.jpg"]
+
+
 # --- worker + ownership --------------------------------------------------------
 
 
@@ -403,6 +537,183 @@ def test_full_flow_and_private_download(
 
     listing = client.get("/api/v1/vton/tasks").json()
     assert listing["total"] == 1
+
+
+def test_consent_identifies_the_processor_and_rejects_an_outdated_destination(
+    client, mock_user_auth, queue, product_storage, tee
+):
+    quota = client.get("/api/v1/vton/quota").json()
+    assert quota["processor"] == "fashn.invalid"
+    old_key = quota["processor_key"]
+    original = client.app.state.settings
+    client.app.state.settings = original.model_copy(
+        update={"vton_fashn_url": "https://processor.example/endpoint?token=private"}
+    )
+    try:
+        changed = client.get("/api/v1/vton/quota").json()
+        assert changed["processor"] == "processor.example"
+        assert changed["processor_key"] != old_key
+        response = _post(client, tee, processor_key=old_key)
+        assert response.status_code == 409
+        assert response.json()["code"] == "consent_required"
+        assert queue.calls == []
+        assert not any(k.startswith("vton/") for k in product_storage.put_objects)
+        assert (
+            _post(client, tee, processor_key=changed["processor_key"]).status_code
+            == 202
+        )
+    finally:
+        client.app.state.settings = original
+
+
+@pytest.mark.parametrize("via_recovery", [False, True])
+@pytest.mark.parametrize(
+    ("case", "expected_code"),
+    [
+        ("old_model", "consent_required"),
+        ("old_consent", "consent_required"),
+        ("different_server", "consent_required"),
+        ("expired", "expired"),
+        ("upload_deadline", "expired"),
+        ("disabled", "vton_disabled"),
+    ],
+)
+def test_unsafe_task_never_reaches_the_processor(
+    client,
+    db_session,
+    mock_user_auth,
+    queue,
+    product_storage,
+    tee,
+    case,
+    expected_code,
+    via_recovery,
+):
+    task_id = _post(client, tee).json()["id"]
+    task = db_session.get(VtonTask, task_id)
+    task.created_at = service.utcnow() - timedelta(minutes=5)
+    settings = get_settings()
+    if case == "old_model":
+        task.engine = "mock"
+    elif case == "old_consent":
+        task.processor_key = None
+    elif case == "different_server":
+        settings = settings.model_copy(update={"vton_fashn_url": "https://new.invalid"})
+    elif case == "expired":
+        task.created_at = service.utcnow() - timedelta(hours=25)
+    elif case == "upload_deadline":
+        task.expires_at = service.utcnow() - timedelta(minutes=1)
+    elif case == "disabled":
+        settings = settings.model_copy(update={"vton_enabled": False})
+    db_session.commit()
+
+    class NoUpload(FakeVtonEngine):
+        async def run(self, *_args):
+            pytest.fail("A private photo would have been sent to the processor")
+
+    if via_recovery:
+        assert vton_jobs.recover_vton_tasks(db_session, settings) == []
+    else:
+        asyncio.run(
+            vton_jobs.process_vton_task(
+                db_session, product_storage, NoUpload(), settings, task_id
+            )
+        )
+    db_session.refresh(task)
+    assert (task.status, task.error_code) == ("failed", expected_code)
+    assert task.attempts == 0
+    assert task.finished_at is not None
+    assert task.result_object is None
+
+
+def test_retention_deadline_cancels_slow_preprocessing_before_upload(
+    client, db_session, mock_user_auth, queue, product_storage, tee, monkeypatch
+):
+    task_id = _post(client, tee).json()["id"]
+    task = db_session.get(VtonTask, task_id)
+    now = service.utcnow()
+    monkeypatch.setattr(service, "utcnow", lambda: now)
+    task.expires_at = now + timedelta(milliseconds=50)
+    db_session.commit()
+
+    class SlowPreprocessing(FakeVtonEngine):
+        async def run(self, *_args):
+            await asyncio.sleep(0.2)
+            pytest.fail("Upload started after the permitted processing time")
+
+    assert (
+        _run_job(db_session, product_storage, task_id, SlowPreprocessing()) == "failed"
+    )
+    db_session.refresh(task)
+    assert task.error_code == "expired"
+    assert task.result_object is None
+
+
+def test_expired_task_is_no_longer_readable_while_storage_cleanup_is_pending(
+    client, db_session, mock_user_auth, queue, product_storage, tee
+):
+    task_id = _post(client, tee).json()["id"]
+    assert _run_job(db_session, product_storage, task_id) == "succeeded"
+    task = db_session.get(VtonTask, task_id)
+    task.created_at = service.utcnow() - timedelta(hours=25)
+    db_session.commit()
+    assert client.get("/api/v1/vton/tasks").json()["total"] == 0
+    for suffix in ("", "/person", "/result"):
+        assert client.get(f"/api/v1/vton/tasks/{task_id}{suffix}").status_code == 404
+    assert client.delete(f"/api/v1/vton/tasks/{task_id}").status_code == 204
+
+
+@pytest.mark.parametrize(
+    ("new_hours", "legacy", "expired"),
+    [(48, False, True), (12, False, True), (48, True, False), (12, True, True)],
+)
+def test_retention_respects_both_the_upload_promise_and_current_settings(
+    client,
+    db_session,
+    mock_user_auth,
+    queue,
+    product_storage,
+    tee,
+    monkeypatch,
+    new_hours,
+    legacy,
+    expired,
+):
+    task_id = _post(client, tee).json()["id"]
+    assert _run_job(db_session, product_storage, task_id) == "succeeded"
+    task = db_session.get(VtonTask, task_id)
+    objects = {task.person_object, task.result_object}
+    if legacy:
+        task.expires_at = None
+        db_session.commit()
+    # At the exact earlier deadline, neither lookup nor cleanup may grant extra time.
+    now = task.created_at + timedelta(hours=min(24, new_hours))
+    monkeypatch.setattr(service, "utcnow", lambda: now)
+    settings = get_settings().model_copy(update={"vton_retention_hours": new_hours})
+    monkeypatch.setattr(client.app.state, "settings", settings)
+    assert client.get("/api/v1/vton/tasks").json()["total"] == (0 if expired else 1)
+    for suffix in ("", "/person", "/result"):
+        response = client.get(f"/api/v1/vton/tasks/{task_id}{suffix}")
+        assert response.status_code == (404 if expired else 200)
+    count = asyncio.run(
+        vton_jobs.purge_expired_vton_data(db_session, product_storage, settings)
+    )
+    assert count == (1 if expired else 0)
+    assert set(product_storage.deleted) == (objects if expired else set())
+
+
+def test_recent_worker_start_is_not_retired_for_a_long_queue_wait(
+    client, db_session, mock_user_auth, queue, tee
+):
+    task_id = _post(client, tee).json()["id"]
+    task = db_session.get(VtonTask, task_id)
+    task.created_at = service.utcnow() - timedelta(hours=2)
+    task.started_at = service.utcnow()
+    task.status = "processing"
+    db_session.commit()
+    assert _post(client, tee).status_code == 409
+    db_session.refresh(task)
+    assert task.status == "processing"
 
 
 def test_other_users_cannot_read_or_delete_a_task(
@@ -453,7 +764,7 @@ def test_non_retryable_engine_error_fails_task(
     client, db_session, mock_user_auth, queue, product_storage, tee
 ):
     class NoPerson:
-        name = "x"
+        name = FakeVtonEngine.name
 
         async def run(self, *_):
             raise VtonEngineError("none", code="no_person_detected", retryable=False)
@@ -469,7 +780,7 @@ def test_retryable_engine_error_requeues_until_attempts_exhausted(
     client, db_session, mock_user_auth, queue, product_storage, tee
 ):
     class Flaky:
-        name = "x"
+        name = FakeVtonEngine.name
 
         async def run(self, *_):
             raise VtonEngineError("boom", code="engine_error", retryable=True)
@@ -488,7 +799,7 @@ def test_engine_still_starting_waits_without_burning_attempts(
     client, db_session, mock_user_auth, queue, product_storage, tee
 ):
     class Down:
-        name = "x"
+        name = FakeVtonEngine.name
 
         async def run(self, *_):
             raise VtonEngineError("down", code="engine_unavailable", retryable=True)
@@ -541,7 +852,8 @@ def test_recovery_fails_or_requeues_stale_processing_tasks(
                 product_id=tee.product.id,
                 cloth_type="upper",
                 status="processing",
-                engine="mock",
+                engine=FakeVtonEngine.name,
+                processor_key=service.processor_fingerprint(settings),
                 attempts=attempts,
                 garment_object=tee.garment,
                 consent_at=stale,
@@ -584,6 +896,30 @@ def test_retention_purges_old_finished_tasks(
     assert task.purged_at is not None
 
 
+def test_retention_also_deletes_private_files_that_have_no_row(
+    db_session, product_storage
+):
+    """A process killed between storing a photo and saving its row leaves only the file."""
+    old = service.utcnow() - timedelta(hours=get_settings().vton_retention_hours + 1)
+    for name in (
+        "vton/people/lost.jpg",
+        "vton/results/lost-1.png",
+        "vton/cache/demo.png",
+        "products/1/photo.png",
+    ):
+        product_storage.put(name, BytesIO(b"x"), "image/png")
+        product_storage.written_at[name] = old
+    product_storage.put("vton/people/uploading-now.jpg", BytesIO(b"x"), "image/jpeg")
+
+    asyncio.run(
+        vton_jobs.purge_expired_vton_data(db_session, product_storage, get_settings())
+    )
+    assert product_storage.deleted == [
+        "vton/people/lost.jpg",
+        "vton/results/lost-1.png",
+    ]
+
+
 def test_default_timeouts_allow_long_generation_and_stay_consistent():
     settings = get_settings()
     assert settings.vton_service_timeout_seconds >= 3600
@@ -622,6 +958,14 @@ def test_vton_worker_alone_can_configure_all_mappers():
         env={**os.environ},
     )
     assert result.returncode == 0, result.stderr[-800:]
+
+
+def test_arq_may_run_a_stopped_job_again():
+    """With one try ARQ drops a job cut short by a restart; the shopper then waits
+    for the recovery cron instead of being served as soon as the worker is back."""
+    from app.vton_worker import WorkerSettings
+
+    assert WorkerSettings.max_tries > 1
 
 
 @pytest.mark.parametrize(

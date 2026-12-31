@@ -10,8 +10,11 @@ def generate_order_payment_memo(order_id: int) -> str:
     return f"TL{order_id}"
 
 
+# An underscore followed by a digit continues the order list. If that part
+# is malformed, never fall back to settling a shorter prefix of the memo.
 _MEMO_TOKEN_REGEX = re.compile(
-    r"(?i)(?<![A-Za-z0-9])(?:TL|TRUELOOK|LUXESTORE)[\s_-]*([1-9]\d*(?:(?:[xX]|_)[1-9]\d*)*)(?![A-Za-z0-9])"
+    r"(?i)(?<![A-Za-z0-9])(?:TL|TRUELOOK|LUXESTORE)[\s_-]*"
+    r"([1-9]\d*(?:(?:[xX]|_)[1-9]\d*)*)(?![A-Za-z0-9]|_\d)"
 )
 
 

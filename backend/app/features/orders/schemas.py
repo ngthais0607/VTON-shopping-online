@@ -5,13 +5,20 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.core.schemas import UtcDatetime
 from app.features.orders.constants import OrderPaymentMethod, OrderStatus
+from app.features.orders.domain import aggregate_cart_items
+
+MAX_VARIANT_QUANTITY = 99
 
 
 class CartItemRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     variant_id: int = Field(gt=0)
-    quantity: int = Field(default=1, ge=1, le=99)
+    quantity: int = Field(default=1, ge=1, le=MAX_VARIANT_QUANTITY)
+    expected_unit_price: Decimal | None = Field(
+        default=None, ge=0, max_digits=12, decimal_places=2, allow_inf_nan=False
+    )
+    expected_currency: str | None = Field(default=None, min_length=1, max_length=10)
 
 
 class CheckoutCommand(BaseModel):
@@ -21,6 +28,17 @@ class CheckoutCommand(BaseModel):
     shipping_address: str
     notes: str | None = Field(default=None, max_length=2000)
     payment_method: OrderPaymentMethod = OrderPaymentMethod.VIETQR
+
+    @field_validator("items")
+    @classmethod
+    def validate_variant_quantities(
+        cls, items: list[CartItemRequest]
+    ) -> list[CartItemRequest]:
+        if any(
+            qty > MAX_VARIANT_QUANTITY for qty in aggregate_cart_items(items).values()
+        ):
+            raise ValueError(f"At most {MAX_VARIANT_QUANTITY} units per variant")
+        return items
 
     @field_validator("customer_name")
     @classmethod
@@ -140,6 +158,8 @@ class OrderResponse(BaseModel):
     notes: str | None
     payment_method: OrderPaymentMethod
     payment_status: str
+    # What the bank transfer must say. Only VietQR orders have one.
+    payment_memo: str | None = None
     expires_at: UtcDatetime | None
     paid_at: UtcDatetime | None
     created_at: UtcDatetime | None

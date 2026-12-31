@@ -111,7 +111,7 @@ def test_transition_retains_locked_product_without_nonlocking_reload(
         customer_phone="123",
         shipping_address="Home",
         payment_method="vietqr",
-        expires_at=datetime.now(timezone.utc) - timedelta(minutes=1),
+        expires_at=datetime.now(timezone.utc) + timedelta(minutes=-1 if expire else 30),
     )
     item = OrderItem(
         order=order,

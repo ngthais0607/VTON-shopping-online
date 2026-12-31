@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -7,7 +8,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 from sqlalchemy.exc import DatabaseError
 
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
 from app.core.errors import BusinessRuleError, ResourceNotFoundError
 from app.features.products.images import (
     MAX_IMAGE_SIZE_BYTES,
@@ -594,6 +595,26 @@ def test_upload_image_with_color_kind_and_primary_flag(
     db_session.expire_all()
     first_db = db_session.get(ProductImage, img1["id"])
     assert first_db.is_primary is False
+
+
+def test_minio_storage_lists_only_files_written_before_the_cutoff():
+    client = MagicMock()
+    client.list_objects.return_value = [
+        SimpleNamespace(
+            object_name=f"vton/people/{day}.jpg",
+            last_modified=datetime(2026, 12, day, tzinfo=timezone.utc),
+        )
+        for day in (1, 2, 3)
+    ]
+    with patch("app.integrations.storage.Minio", return_value=client):
+        storage = MinioProductStorage(get_settings())
+
+    assert storage.list_older("vton/people/", datetime(2026, 12, 2)) == [
+        "vton/people/1.jpg"
+    ]
+    client.list_objects.assert_called_once_with(
+        "product-images", prefix="vton/people/", recursive=True
+    )
 
 
 def test_minio_storage_adapter_uses_settings_and_sdk_primitives():

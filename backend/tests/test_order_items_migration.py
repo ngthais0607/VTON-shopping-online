@@ -78,8 +78,8 @@ def test_order_items_and_reviews_migration(tmp_path):
         # Verify product_reviews table exists and can receive rows
         connection.execute(
             text(
-                "INSERT INTO product_reviews (product_id, user_id, rating, title, comment, is_verified_purchase) "
-                "VALUES (1, 1, 5, 'Great!', 'Excellent product', 1)"
+                "INSERT INTO product_reviews (product_id, user_id, rating, title, comment, is_verified_purchase, created_at) "
+                "VALUES (1, 1, 5, 'Great!', 'Excellent product', 1, '2026-01-02 03:04:05')"
             )
         )
     engine.dispose()

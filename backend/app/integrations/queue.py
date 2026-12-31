@@ -1,9 +1,12 @@
 import asyncio
+from datetime import datetime
 from typing import Protocol
 from urllib.parse import unquote
 
 from arq import create_pool
 from arq.connections import ArqRedis, RedisSettings
+from arq.cron import CronJob, cron
+from arq.typing import WorkerCoroutine
 from fastapi import Request
 
 
@@ -76,6 +79,20 @@ def parse_redis_settings(url: str) -> RedisSettings:
     if settings.password is not None:
         settings.password = unquote(settings.password)
     return settings
+
+
+class _CronFromNow(CronJob):
+    def calculate_next(self, prev_run: datetime) -> None:
+        super().calculate_next(max(prev_run, datetime.now(tz=prev_run.tzinfo)))
+
+
+def cron_skipping_missed(coroutine: WorkerCoroutine, **schedule) -> CronJob:
+    """``arq.cron.cron`` whose missed runs happen once, not one by one.
+
+    ARQ counts each run from the previous one. After the machine sleeps it queues
+    every missed run, two per second, and customers' jobs wait behind them.
+    """
+    return _CronFromNow(**vars(cron(coroutine, **schedule)))
 
 
 def create_task_queue(redis_url: str) -> TaskQueue:

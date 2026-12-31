@@ -143,6 +143,61 @@ def test_variant_lookup_is_one_query_set_not_one_per_id(
     assert many <= few + 2, f"N+1: {few} vs {many}"
 
 
+def test_cart_lookup_skips_unused_catalog_details(client, db_session, mock_admin_auth):
+    add_products(client, db_session, 2)
+    with count_statements() as statements:
+        response = client.get(f"{PRODUCTS}/variants/lookup", params={"ids": "2,1,4"})
+    assert response.status_code == 200
+    assert [line["id"] for line in response.json()] == [2, 1, 4]
+    assert not any(
+        "product_reviews" in sql or "size_chart" in sql for sql in statements
+    )
+
+
+def test_cart_inventory_reads_are_batched_for_checkout_and_cancellation(
+    client, db_session, mock_admin_auth, mock_user_auth
+):
+    add_products(client, db_session, 10)
+    ids = [
+        row.id
+        for row in db_session.query(ProductVariant.id).order_by(
+            ProductVariant.id.desc()
+        )
+    ]
+    assert len(ids) == 20
+
+    def inventory_reads(statements):
+        return sum(
+            bool(re.search(r"\bFROM\s+(product_variants|products)\b", sql, re.I))
+            for sql in statements
+            if sql.lstrip().upper().startswith("SELECT")
+        )
+
+    def place_and_cancel(variants):
+        body = {
+            **SHIPPING,
+            "payment_method": "cod",
+            "items": [{"variant_id": vid, "quantity": 1} for vid in variants],
+        }
+        with count_statements() as checkout:
+            response = client.post(f"{ORDERS}/checkout-cart", json=body)
+        assert response.status_code == 201, response.text
+        order = response.json()["orders"][0]
+        assert len(order["items"]) == len(variants)
+        with count_statements() as cancel:
+            response = client.post(f"{ORDERS}/{order['id']}/cancel")
+        assert response.status_code == 200, response.text
+        return inventory_reads(checkout), inventory_reads(cancel)
+
+    single = place_and_cancel(ids[:1])
+    full = place_and_cancel(ids)
+    assert full == single == (2, 1), (single, full)
+    assert all(
+        v.reserved_quantity == v.sold_quantity == 0
+        for v in db_session.query(ProductVariant)
+    )
+
+
 def test_admin_order_listing_does_not_query_per_order(
     client, db_session, mock_admin_auth, mock_user_auth
 ):

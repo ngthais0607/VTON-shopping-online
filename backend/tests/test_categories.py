@@ -93,12 +93,10 @@ def test_get_category_returns_active_category(client, db_session):
     assert response.json()["slug"] == "electronics"
 
 
-def test_get_category_allows_legacy_null_timestamps(client, db_session):
+def test_get_category_allows_legacy_null_updated_at(client, db_session):
     category = persist_category(db_session, name="Legacy timestamps")
     db_session.execute(
-        update(Category)
-        .where(Category.id == category.id)
-        .values(created_at=None, updated_at=None)
+        update(Category).where(Category.id == category.id).values(updated_at=None)
     )
     db_session.commit()
     db_session.expire(category)
@@ -106,7 +104,6 @@ def test_get_category_allows_legacy_null_timestamps(client, db_session):
     response = client.get(f"/api/v1/categories/{category.id}")
 
     assert response.status_code == 200
-    assert response.json()["created_at"] is None
     assert response.json()["updated_at"] is None
 
 

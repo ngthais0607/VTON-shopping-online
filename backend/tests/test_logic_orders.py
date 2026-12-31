@@ -1,10 +1,12 @@
 """Business-logic edge cases: order state machine, stock counters, payments, memos, reviews."""
 
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
 
 from app.core.errors import ConflictError
+from app.features.dashboard.service import get_metrics, get_recent_orders
 from app.features.orders.constants import OrderPaymentMethod, OrderStatus
 from app.features.orders.domain import (
     _ALLOWED_TRANSITIONS,
@@ -289,8 +291,103 @@ def test_checkout_reserves_and_total_uses_server_price(shop):
     assert order["status"] == "pending"
 
 
+@pytest.mark.parametrize(
+    "changed", [{"expected_unit_price": 90000}, {"expected_currency": "USD"}]
+)
+def test_checkout_rejects_stale_quote_on_any_line_before_reserving(shop, changed):
+    item = {"variant_id": shop.variant_id, "quantity": 1}
+    response = shop.client.post(
+        f"{ORDERS}/checkout-cart",
+        json={**SHIPPING, "items": [item, {**item, **changed}]},
+    )
+    assert_rejected(response, 409)
+    assert response.json()["code"] == "cart_price_changed"
+    assert counters(shop) == (0, 0)
+    assert shop.db.query(Order).count() == 0
+
+
+def test_checkout_accepts_matching_variant_quote_instead_of_parent_price(shop):
+    shop.db.get(ProductVariant, shop.variant_id).price = 75000
+    shop.db.commit()
+    item = {
+        "variant_id": shop.variant_id,
+        "quantity": 2,
+        "expected_unit_price": 75000,
+        "expected_currency": "VND",
+    }
+    response = shop.client.post(
+        f"{ORDERS}/checkout-cart", json={**SHIPPING, "items": [item]}
+    )
+    assert response.status_code == 201
+    assert response.json()["total_amount"] == 150000
+    assert counters(shop) == (2, 0)
+
+
+def test_checkout_caps_combined_quantity_per_variant(shop):
+    shop.db.get(ProductVariant, shop.variant_id).stock_quantity = 120
+    shop.db.commit()
+    line = {"variant_id": shop.variant_id, "quantity": 50}
+    response = shop.client.post(
+        f"{ORDERS}/checkout-cart", json={**SHIPPING, "items": [line, line]}
+    )
+    assert_rejected(response, 422)
+    assert counters(shop) == (0, 0)
+    assert shop.db.query(Order).count() == 0
+
+
 def test_cod_checkout_starts_confirmed(shop):
     assert place(shop, method="cod")["status"] == "confirmed"
+
+
+@pytest.mark.parametrize(
+    "price,quantity,method",
+    [
+        (0, 1, "vietqr"),
+        ("0.49", 1, "vietqr"),
+        ("9999999999.50", 1, "vietqr"),
+        (5000000000, 2, "cod"),
+        (5000000000, 2, "vietqr"),
+    ],
+)
+def test_unpayable_checkout_never_reserves_stock(shop, price, quantity, method):
+    shop.db.get(ProductVariant, shop.variant_id).price = price
+    shop.db.commit()
+    response = shop.client.post(
+        f"{ORDERS}/checkout-cart",
+        json={
+            **SHIPPING,
+            "payment_method": method,
+            "items": [{"variant_id": shop.variant_id, "quantity": quantity}],
+        },
+    )
+    assert_rejected(response, 400)
+    assert counters(shop) == (0, 0)
+    assert shop.db.query(Order).count() == 0
+
+
+def test_zero_price_still_allows_cod(shop):
+    shop.db.get(ProductVariant, shop.variant_id).price = 0
+    shop.db.commit()
+    assert place(shop, method="cod")["total_amount"] == 0
+    assert counters(shop) == (1, 0)
+
+
+@pytest.mark.parametrize("method", ["cod", "vietqr"])
+def test_cancel_shipped_receipt_without_paid_at_preserves_other_reservations(
+    shop, method
+):
+    original = place(shop, method=method)
+    assert set_status(shop, original, "paid").status_code == 200
+    assert set_status(shop, original, "shipped").status_code == 200
+    # Older rows may have a receipt without an order-level timestamp.
+    shop.db.get(Order, original["id"]).paid_at = None
+    shop.db.commit()
+    other = place(shop)
+    assert counters(shop) == (1, 1)
+    assert set_status(shop, original, "cancelled").status_code == 200
+    assert counters(shop) == (1, 0)
+    assert pay(shop, other).json()["status"] == "success"
+    assert counters(shop) == (0, 1)
 
 
 def test_pay_then_cancel_releases_sold_stock(shop):
@@ -349,6 +446,29 @@ def test_cod_full_lifecycle_keeps_counters_consistent(shop):
     assert counters(shop) == (0, 2)
 
 
+@pytest.mark.parametrize("stage", ["shipped", "delivered"])
+def test_cod_receipt_preserves_fulfillment_and_cannot_be_repeated(shop, stage):
+    order = place(shop, method="cod")
+    assert set_status(shop, order, "shipped").status_code == 200
+    if stage == "delivered":
+        assert set_status(shop, order, "delivered").status_code == 200
+    result = set_status(shop, order, "paid")
+    assert result.status_code == 200
+    assert result.json()["status"] == stage
+    tracking = shop.client.get(f"{ORDERS}/track/{order['public_code']}").json()
+    assert tracking["payment_status"] == "paid"
+    assert [step["completed"] for step in tracking["timeline"]] == [
+        True,
+        True,
+        True,
+        stage == "delivered",
+    ]
+    assert_rejected(set_status(shop, order, "shipped"), 409)
+    assert_rejected(set_status(shop, order, "paid"), 409)
+    assert counters(shop) == (0, 1)
+    assert shop.db.query(Payment).filter_by(order_id=order["id"]).count() == 1
+
+
 def test_marking_paid_twice_is_refused_and_counts_once(shop):
     order = place(shop)
     assert set_status(shop, order, "paid").status_code == 200
@@ -369,6 +489,68 @@ def test_available_stock_tracks_the_whole_lifecycle(shop):
     assert available() == 3
     set_status(shop, order, "cancelled")
     assert available() == 5
+
+
+def count_shelf(shop, units):
+    return shop.client.post(
+        f"/api/v1/variants/{shop.variant_id}/adjust-stock",
+        json={"counted_quantity": units, "reason": "stock count"},
+    )
+
+
+# The shop starts with 5 units and the order takes 2. `shelf` is what is left in the
+# shop: an unshipped order is still there, a shipped one is not.
+SHELF_CASES = {
+    "transfer awaited": ("vietqr", [], 5, 3),
+    "transferred, not shipped": ("vietqr", ["paid"], 5, 3),
+    "transferred and delivered": ("vietqr", ["paid", "shipped", "delivered"], 3, 3),
+    "COD, not shipped": ("cod", [], 5, 3),
+    "COD, on its way": ("cod", ["shipped"], 3, 3),
+    "COD, delivered, money not in yet": ("cod", ["shipped", "delivered"], 3, 3),
+    "cancelled": ("vietqr", ["cancelled"], 5, 5),
+}
+
+
+@pytest.mark.parametrize("label", SHELF_CASES)
+def test_counting_exactly_what_is_on_the_shelf_changes_nothing(shop, label):
+    method, statuses, shelf, available = SHELF_CASES[label]
+    order = place(shop, quantity=2, method=method)
+    for status in statuses:
+        assert set_status(shop, order, status).status_code == 200
+
+    response = count_shelf(shop, shelf)
+
+    assert response.status_code == 200, response.json()
+    assert response.json()["available_stock"] == available
+    assert response.json()["stock_quantity"] == 5
+
+
+def test_shelf_count_with_a_missing_unit_lowers_what_can_be_sold(shop):
+    delivered = place(shop, quantity=2)
+    for status in ("paid", "shipped", "delivered"):
+        set_status(shop, delivered, status)
+    place(shop, method="cod")  # packed, still in the shop
+
+    # 5 - 2 delivered = 3 expected on the shelf, and only 2 are found.
+    response = count_shelf(shop, 2)
+
+    assert response.status_code == 200, response.json()
+    assert response.json()["available_stock"] == 1
+    assert counters(shop) == (1, 2)
+    history = shop.client.get(f"/api/v1/variants/{shop.variant_id}/adjustments").json()
+    assert (history[0]["old_stock"], history[0]["new_stock"]) == (5, 4)
+
+
+def test_shelf_count_below_what_open_orders_need_is_refused(shop):
+    place(shop, quantity=2)
+    place(shop, method="cod")
+
+    response = count_shelf(shop, 2)
+
+    assert_rejected(response, 400)
+    assert response.json()["code"] == "invalid_variant_inventory"
+    assert "3 units" in response.json()["message"]
+    assert shop.db.get(ProductVariant, shop.variant_id).stock_quantity == 5
 
 
 def test_pending_order_limit_blocks_stock_hoarding(shop):
@@ -431,6 +613,182 @@ def test_second_transaction_for_a_paid_order_is_a_duplicate_not_a_second_sale(sh
     pay(shop, order, tx="A")
     assert pay(shop, order, tx="B").json()["status"] == "duplicate_payment"
     assert counters(shop) == (0, 1)
+    tracking = shop.client.get(f"{ORDERS}/track/{order['public_code']}").json()
+    assert tracking["payment_status"] == "paid"
+    assert get_recent_orders(shop.db, 1)[0].payment_status == "paid"
+
+
+def test_tracking_an_unpaid_cancelled_order_agrees_with_order_detail(shop):
+    order = place(shop)
+    assert shop.client.post(f"{ORDERS}/{order['id']}/cancel").status_code == 200
+    tracking = shop.client.get(f"{ORDERS}/track/{order['public_code']}").json()
+    assert tracking["payment_status"] == "cancelled"
+
+
+def test_order_names_the_memo_that_settles_its_transfer(shop):
+    order = shop.client.get(f"{ORDERS}/{place(shop)['id']}").json()
+    assert pay(shop, order, memo=order["payment_memo"]).json()["status"] == "success"
+
+
+def test_cod_order_has_no_transfer_memo(shop):
+    assert place(shop, method="cod")["payment_memo"] is None
+
+
+@pytest.mark.parametrize("target", ["cancelled", "expired"])
+def test_dashboard_names_an_unpaid_closed_order_like_order_detail(shop, target):
+    order = place(shop)
+    assert set_status(shop, order, target).status_code == 200
+    detail = shop.client.get(f"{ORDERS}/{order['id']}").json()
+    assert detail["payment_status"] == target
+    assert get_recent_orders(shop.db, 1)[0].payment_status == target
+
+
+def test_dashboard_still_points_out_money_received_for_a_closed_order(shop):
+    order = place(shop)
+    set_status(shop, order, "cancelled")
+    pay(shop, order)
+    assert get_recent_orders(shop.db, 1)[0].payment_status == "late_payment"
+
+
+def test_dashboard_refreshes_when_bank_confirms_payment(shop):
+    order = place(shop)
+    assert get_metrics(shop.db).pending_orders == 1
+    assert pay(shop, order).json()["status"] == "success"
+    refreshed = get_metrics(shop.db)
+    assert refreshed.pending_orders == 0
+    assert refreshed.revenue == 100000
+
+
+def past_due(shop):
+    order = place(shop)
+    row = shop.db.get(Order, order["id"])
+    row.created_at = datetime.now(timezone.utc) - timedelta(minutes=32)
+    row.expires_at = row.created_at + timedelta(minutes=30)
+    deadline = row.expires_at
+    shop.db.commit()
+    return order, deadline
+
+
+def test_public_tracking_hides_qr_before_expiration_worker_runs(shop):
+    order, _ = past_due(shop)
+    tracking = shop.client.get(f"{ORDERS}/track/{order['public_code']}").json()
+    assert not tracking.get("vietqr")
+
+
+def test_admin_cannot_collect_an_overdue_vietqr_without_a_bank_timestamp(shop):
+    order, _ = past_due(shop)
+    assert_rejected(set_status(shop, order, "paid"), 409)
+    assert counters(shop) == (1, 0)
+    assert shop.db.query(Payment).filter_by(order_id=order["id"]).count() == 0
+    assert set_status(shop, order, "expired").status_code == 200
+    assert counters(shop) == (0, 0)
+
+
+@pytest.mark.parametrize("delay", [None, 0, 30])
+def test_transfer_past_deadline_expires_and_releases_stock_once(shop, delay):
+    order, deadline = past_due(shop)
+    place(shop)  # The other reservation must survive the late transfer.
+    payload = {
+        "transaction_id": "LATE",
+        "amount": 100000,
+        "content": f"TL{order['id']}",
+    }
+    if delay is not None:
+        payload["transacted_at"] = (deadline + timedelta(seconds=delay)).isoformat()
+    response = shop.client.post(WEBHOOK, headers=SECRET, json=payload)
+    assert response.json()["status"] == "late_payment"
+    duplicate = shop.client.post(WEBHOOK, headers=SECRET, json=payload)
+    assert duplicate.json()["status"] == "already_processed"
+    assert counters(shop) == (1, 0)
+    assert shop.db.get(Order, order["id"]).status == "expired"
+    assert (
+        shop.db.query(Payment).filter_by(order_id=order["id"]).one().status
+        == "late_payment"
+    )
+
+
+def test_timely_transfer_received_after_deadline_uses_bank_time_in_utc(shop):
+    order, deadline = past_due(shop)
+    bank_time = deadline - timedelta(seconds=2)
+    payload = {
+        "transaction_id": "ONTIME",
+        "amount": 100000,
+        "content": f"TL{order['id']}",
+        "transacted_at": bank_time.astimezone(timezone(timedelta(hours=7))).isoformat(),
+    }
+    response = shop.client.post(WEBHOOK, headers=SECRET, json=payload)
+    assert response.json()["status"] == "success"
+    assert counters(shop) == (0, 1)
+    assert shop.db.get(Order, order["id"]).paid_at == bank_time.replace(tzinfo=None)
+
+
+def test_naive_bank_time_is_vietnam_local_time(shop):
+    # Gateways send wall-clock time without an offset. Read as UTC it would
+    # land 7 hours after the deadline and cancel a timely payment.
+    order, deadline = past_due(shop)
+    bank_time = deadline - timedelta(seconds=2)
+    local = bank_time.astimezone(timezone(timedelta(hours=7))).replace(tzinfo=None)
+    payload = {
+        "transaction_id": "LOCAL",
+        "amount": 100000,
+        "content": f"TL{order['id']}",
+        "transacted_at": local.isoformat(),
+    }
+    response = shop.client.post(WEBHOOK, headers=SECRET, json=payload)
+    assert response.json()["status"] == "success"
+    assert counters(shop) == (0, 1)
+    assert shop.db.get(Order, order["id"]).paid_at == bank_time.replace(tzinfo=None)
+
+
+@pytest.mark.parametrize(
+    "bank_time",
+    [
+        datetime.now(timezone.utc) + timedelta(hours=7),
+        datetime.now(timezone.utc) - timedelta(days=1),
+    ],
+    ids=["future", "before-order"],
+)
+def test_impossible_bank_time_falls_back_to_receipt_time(shop, bank_time):
+    order, _ = past_due(shop)
+    payload = {
+        "transaction_id": "ODD",
+        "amount": 100000,
+        "content": f"TL{order['id']}",
+        "transacted_at": bank_time.isoformat(),
+    }
+    response = shop.client.post(WEBHOOK, headers=SECRET, json=payload)
+    # Received after the deadline, so it is late however the bank time reads.
+    assert response.json()["status"] == "late_payment"
+    paid_at = shop.db.query(Payment).filter_by(order_id=order["id"]).one().paid_at
+    assert abs(paid_at - datetime.now(timezone.utc).replace(tzinfo=None)) < timedelta(
+        minutes=1
+    )
+
+
+def test_bank_time_before_deadline_pays_a_fresh_order(shop):
+    order = place(shop)
+    row = shop.db.get(Order, order["id"])
+    row.created_at = datetime.now(timezone.utc) - timedelta(minutes=5)
+    row.expires_at = row.created_at + timedelta(minutes=30)
+    bank_time = row.created_at + timedelta(minutes=1)
+    shop.db.commit()
+    payload = {
+        "transaction_id": "FRESH",
+        "amount": 100000,
+        "content": f"TL{order['id']}",
+        "transacted_at": bank_time.isoformat(),
+    }
+    response = shop.client.post(WEBHOOK, headers=SECRET, json=payload)
+    assert response.json()["status"] == "success"
+    assert shop.db.get(Order, order["id"]).paid_at == bank_time.replace(tzinfo=None)
+
+
+def test_vietqr_callback_cannot_approve_pending_cod(shop):
+    order = place(shop, method="cod")
+    shop.db.get(Order, order["id"]).status = "pending"
+    shop.db.commit()
+    assert_rejected(pay(shop, order), 400)
+    assert counters(shop) == (1, 0)
 
 
 def test_wrong_amount_is_recorded_but_does_not_pay(shop):
@@ -465,6 +823,18 @@ def test_memo_naming_two_orders_is_refused(shop):
     memo = f"TL{first['id']}x{second['id']}"
     assert_rejected(pay(shop, first, memo=memo), 400)
     assert counters(shop) == (2, 0)
+
+
+@pytest.mark.parametrize("suffix", ["_0", "_02", "_2abc", "_2_0"])
+def test_malformed_combined_memo_does_not_pay_just_the_first_order(shop, suffix):
+    first = place(shop)
+    place(shop)
+    memo = f"Transfer TRUELOOK_{first['id']}{suffix} thanks"
+    response = pay(shop, first, memo=memo)
+    assert_rejected(response, 400)
+    assert response.json()["code"] == "invalid_webhook_memo"
+    assert counters(shop) == (2, 0)
+    assert shop.db.query(Payment).count() == 0
 
 
 @pytest.mark.parametrize("memo", ["hello", "TL0", "TL99999", "TLabc"])

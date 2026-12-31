@@ -1,14 +1,17 @@
 import asyncio
+import hashlib
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import PurePosixPath
 from typing import BinaryIO
+from urllib.parse import urlsplit
 from uuid import uuid4
 
+from fastapi.concurrency import run_in_threadpool
 from PIL import Image, ImageOps
-from sqlalchemy import update
+from sqlalchemy import and_, or_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -22,6 +25,7 @@ from app.core.errors import (
 )
 from app.features.products import images as product_images
 from app.features.products import service as product_service
+from app.features.products.model import ProductImage
 from app.features.products.variant_model import ProductVariant
 from app.features.users.model import User
 from app.features.vton.mapping import (
@@ -41,6 +45,10 @@ from app.integrations.vton_engine import ENGINE_NAME
 logger = logging.getLogger(__name__)
 
 TASK_JOB_NAME = "process_vton_task"
+# ARQ retries a dead Redis for several seconds. The recovery cron re-sends anyway.
+ENQUEUE_TIMEOUT_SECONDS = 2
+# The MinIO client alone would keep trying for about half a minute.
+UPLOAD_TIMEOUT_SECONDS = 10
 ACTIVE_STATUSES = ("queued", "processing")
 MIN_PERSON_SIDE = 256
 MAX_PERSON_BYTES = product_images.MAX_IMAGE_SIZE_BYTES
@@ -74,8 +82,9 @@ def _eligibility_for(
     product_id: int,
     color: str | None,
     image_id: str | None = None,
+    is_admin: bool = False,
 ):
-    product = product_service.get_product(db, product_id)
+    product = product_service.get_product(db, product_id, is_admin=is_admin)
     if product.vton_enabled is False:
         return product, None, None, "disabled_by_admin"
     cloth_type = cloth_type_for_category(product.category)
@@ -103,6 +112,7 @@ def get_eligibility(
     product_id: int,
     color: str | None = None,
     image_id: str | None = None,
+    is_admin: bool = False,
 ) -> VtonEligibilityResponse:
     if not settings.vton_enabled:
         return VtonEligibilityResponse(
@@ -111,11 +121,14 @@ def get_eligibility(
             engine=ENGINE_NAME,
             daily_quota=settings.vton_daily_quota,
         )
-    _, cloth_type, garment, reason = _eligibility_for(
-        db, settings, product_id, color, image_id
+    product, cloth_type, _, reason = _eligibility_for(
+        db, settings, product_id, color, image_id, is_admin
     )
+    if reason is None and not product_service.is_in_store(product):
+        # Only an admin gets this far: for shoppers the product does not exist.
+        reason = "product_hidden"
     return VtonEligibilityResponse(
-        eligible=garment is not None,
+        eligible=reason is None,
         cloth_type=cloth_type,
         reason=reason,
         engine=ENGINE_NAME,
@@ -124,6 +137,27 @@ def get_eligibility(
 
 
 # --- quota -----------------------------------------------------------------
+
+
+def processor_fingerprint(settings: Settings) -> str:
+    """Bind approval to the exact endpoint and retention policy, without storing its URL."""
+    endpoint = settings.vton_fashn_url.rstrip("/")
+    policy = f"{ENGINE_NAME}\n{endpoint}\n{settings.vton_retention_hours}"
+    return hashlib.sha256(policy.encode()).hexdigest()
+
+
+def expired_tasks(settings: Settings):
+    """Use the earlier deadline. Legacy uploads have only the current policy."""
+    now = utcnow()
+    return or_(
+        VtonTask.created_at <= now - timedelta(hours=settings.vton_retention_hours),
+        and_(VtonTask.expires_at.is_not(None), VtonTask.expires_at <= now),
+    )
+
+
+def retention_deadline(task: VtonTask, settings: Settings) -> datetime:
+    current = task.created_at + timedelta(hours=settings.vton_retention_hours)
+    return min(current, task.expires_at) if task.expires_at is not None else current
 
 
 def get_quota(db: Session, settings: Settings, user: User) -> VtonQuotaResponse:
@@ -138,6 +172,8 @@ def get_quota(db: Session, settings: Settings, user: User) -> VtonQuotaResponse:
         used=used,
         remaining=max(0, settings.vton_daily_quota - used),
         retention_hours=settings.vton_retention_hours,
+        processor=urlsplit(settings.vton_fashn_url).hostname or "",
+        processor_key=processor_fingerprint(settings),
     )
 
 
@@ -186,17 +222,6 @@ def _prepare_person_photo(stream: BinaryIO, filename: str, content_type: str) ->
 # --- task lifecycle --------------------------------------------------------
 
 
-def _require_same_request(
-    existing: VtonTask, product_id: int, variant_id: int | None
-) -> None:
-    """A key may only replay the request it was first used for."""
-    if existing.product_id != product_id or existing.variant_id != variant_id:
-        raise ConflictError(
-            "Idempotency-Key was already used for a different try-on",
-            code="idempotency_key_conflict",
-        )
-
-
 def _find_by_idempotency_key(db: Session, user: User, key: str) -> VtonTask | None:
     return (
         db.query(VtonTask)
@@ -228,6 +253,7 @@ async def create_task(
     filename: str,
     content_type: str,
     consent: bool,
+    processor_key: str | None,
     idempotency_key: str | None,
 ) -> VtonTask:
     _require_enabled(settings)
@@ -235,11 +261,51 @@ async def create_task(
         raise BusinessRuleError(
             "You must consent to processing your photo", code="consent_required"
         )
+
+    async def replay(existing: VtonTask, prepared: bytes | None = None) -> VtonTask:
+        """A retry must match both photos and must still have a readable task."""
+        conflict = ConflictError(
+            "Idempotency-Key was already used for a different or erased try-on",
+            code="idempotency_key_conflict",
+        )
+        if (
+            existing.product_id != product_id
+            or existing.variant_id != variant_id
+            or existing.processor_key != processor_key
+            or existing.purged_at is not None
+            or not existing.person_object
+            or retention_deadline(existing, settings) <= utcnow()
+        ):
+            raise conflict
+        if image_id is not None:
+            selected = db.get(ProductImage, image_id)
+            if (
+                selected is None
+                or selected.product_id != product_id
+                or selected.object_name != existing.garment_object
+            ):
+                raise conflict
+        # Only replays need a comparison. Reuse the prepared JPEG if we
+        # already read the upload and lost a concurrent INSERT race.
+        if prepared is None:
+            prepared = await asyncio.to_thread(
+                _prepare_person_photo, stream, filename, content_type
+            )
+        try:
+            original = await asyncio.to_thread(storage.get, existing.person_object)
+        except Exception as error:
+            raise ServiceUnavailableError(
+                "Could not verify the previous try-on. Please try again.",
+                code="vton_replay_unavailable",
+            ) from error
+        if prepared != original:
+            raise conflict
+        return existing
+
     if idempotency_key:
         existing = _find_by_idempotency_key(db, user, idempotency_key)
         if existing is not None:
-            _require_same_request(existing, product_id, variant_id)
-            return existing
+            return await replay(existing)
 
     color_name: str | None = None
     if variant_id is not None:
@@ -267,65 +333,106 @@ async def create_task(
             code="vton_unsupported_product",
             details={"reason": reason},
         )
-
-    # Serialise this user's creates (no-op on SQLite) so the checks below and the
-    # INSERT cannot interleave; the partial unique index is the hard guarantee.
-    db.query(User.id).filter(User.id == user.id).with_for_update().first()
-    stale_before = utcnow() - timedelta(minutes=settings.vton_stale_processing_minutes)
-    # A task past the stale threshold is dead (the recovery cron agrees); retire it
-    # so it cannot occupy the user's single active slot.
-    db.execute(
-        update(VtonTask)
-        .where(
-            VtonTask.user_id == user.id,
-            VtonTask.status.in_(ACTIVE_STATUSES),
-            VtonTask.created_at < stale_before,
-        )
-        .values(status="failed", error_code="engine_timeout", finished_at=utcnow())
-    )
-    if _has_active_task(db, user):
+    if processor_key != processor_fingerprint(settings):
         raise ConflictError(
-            "A try-on is already in progress", code="vton_task_in_progress"
-        )
-    if get_quota(db, settings, user).remaining <= 0:
-        raise TooManyRequestsError(
-            "Daily try-on limit reached", code="vton_quota_exceeded"
+            "Review the current photo processor before submitting a try-on",
+            code="consent_required",
         )
 
-    person_bytes = _prepare_person_photo(stream, filename, content_type)
+    # Prepare and upload before acquiring a lock: the account must stay free meanwhile.
+    person_bytes = await asyncio.to_thread(
+        _prepare_person_photo, stream, filename, content_type
+    )
     task_id = str(uuid4())
     person_object = f"vton/people/{task_id}.jpg"
-    await asyncio.to_thread(
-        storage.put, person_object, BytesIO(person_bytes), "image/jpeg"
-    )
+    owner_id, garment_object = user.id, garment.object_name
 
-    now = utcnow()
-    task = VtonTask(
-        id=task_id,
-        user_id=user.id,
-        product_id=product_id,
-        variant_id=variant_id,
-        cloth_type=cloth_type,
-        status="queued",
-        engine=ENGINE_NAME,
-        person_object=person_object,
-        garment_object=garment.object_name,
-        idempotency_key=idempotency_key or None,
-        consent_at=now,
-        created_at=now,
-    )
     try:
+        async with asyncio.timeout(UPLOAD_TIMEOUT_SECONDS):
+            await asyncio.to_thread(
+                storage.put, person_object, BytesIO(person_bytes), "image/jpeg"
+            )
+    except Exception as error:
+        # Should the file arrive after all, the hourly clean-up finds it without a row.
+        logger.exception("VTON photo could not be stored object=%s", person_object)
+        raise ServiceUnavailableError(
+            "Could not store your photo. Please try again in a moment.",
+            code="vton_storage_unavailable",
+        ) from error
+
+    def save_submission() -> VtonTask:
+        # Discard the read snapshot from authentication and eligibility. Under
+        # REPEATABLE READ the first consistent read must follow the user lock.
+        db.rollback()
+        db.query(User.id).filter(User.id == owner_id).with_for_update().one()
+        if idempotency_key:
+            previous = _find_by_idempotency_key(db, user, idempotency_key)
+            if previous is not None:
+                db.commit()
+                return previous
+
+        stale_before = utcnow() - timedelta(
+            minutes=settings.vton_stale_processing_minutes
+        )
+        # A long queue wait must not make a just-started generation look stale.
+        db.execute(
+            update(VtonTask)
+            .where(
+                VtonTask.user_id == owner_id,
+                or_(
+                    and_(
+                        VtonTask.status == "queued", VtonTask.created_at < stale_before
+                    ),
+                    and_(
+                        VtonTask.status == "processing",
+                        VtonTask.started_at < stale_before,
+                    ),
+                ),
+            )
+            .values(status="failed", error_code="engine_timeout", finished_at=utcnow())
+        )
+        if _has_active_task(db, user):
+            raise ConflictError(
+                "A try-on is already in progress", code="vton_task_in_progress"
+            )
+        if get_quota(db, settings, user).remaining <= 0:
+            raise TooManyRequestsError(
+                "Daily try-on limit reached", code="vton_quota_exceeded"
+            )
+
+        now = utcnow()
+        task = VtonTask(
+            id=task_id,
+            user_id=owner_id,
+            product_id=product_id,
+            variant_id=variant_id,
+            cloth_type=cloth_type,
+            status="queued",
+            engine=ENGINE_NAME,
+            person_object=person_object,
+            garment_object=garment_object,
+            idempotency_key=idempotency_key or None,
+            consent_at=now,
+            processor_key=processor_key,
+            expires_at=now + timedelta(hours=settings.vton_retention_hours),
+            created_at=now,
+        )
         db.add(task)
         db.commit()
+        return task
+
+    try:
+        # Waiting for another submission of this shopper must not block the event loop.
+        # Only this thread uses the session until it returns.
+        task = await run_in_threadpool(save_submission)
     except IntegrityError:
         db.rollback()
         await _delete_quietly(storage, person_object)
         if idempotency_key:
             existing = _find_by_idempotency_key(db, user, idempotency_key)
             if existing is not None:
-                _require_same_request(existing, product_id, variant_id)
-                return existing
-        if _has_active_task(db, user):  # lost the race on the one-active index
+                return await replay(existing, person_bytes)
+        if _has_active_task(db, user):
             raise ConflictError(
                 "A try-on is already in progress", code="vton_task_in_progress"
             ) from None
@@ -335,13 +442,18 @@ async def create_task(
         await _delete_quietly(storage, person_object)
         raise
 
+    if task.id != task_id:
+        await _delete_quietly(storage, person_object)
+        return await replay(task, person_bytes)
+
     try:
-        await queue.enqueue(
-            TASK_JOB_NAME,
-            task.id,
-            queue_name=settings.vton_queue_name,
-            job_id=task.id,
-        )
+        async with asyncio.timeout(ENQUEUE_TIMEOUT_SECONDS):
+            await queue.enqueue(
+                TASK_JOB_NAME,
+                task.id,
+                queue_name=settings.vton_queue_name,
+                job_id=task.id,
+            )
     except Exception:
         # The row is durable; the recovery cron re-enqueues stale queued tasks.
         logger.exception(
@@ -362,7 +474,7 @@ async def _delete_quietly(storage: ProductStorage, object_name: str | None) -> b
     return True
 
 
-def get_task(db: Session, user: User, task_id: str) -> VtonTask:
+def _owned_task(db: Session, user: User, task_id: str) -> VtonTask:
     task = (
         db.query(VtonTask)
         .filter(
@@ -377,11 +489,20 @@ def get_task(db: Session, user: User, task_id: str) -> VtonTask:
     return task
 
 
+def get_task(db: Session, user: User, task_id: str, settings: Settings) -> VtonTask:
+    task = _owned_task(db, user, task_id)
+    if retention_deadline(task, settings) <= utcnow():
+        raise ResourceNotFoundError("Try-on task not found", code="vton_task_not_found")
+    return task
+
+
 def list_tasks(
-    db: Session, user: User, limit: int, offset: int
+    db: Session, user: User, limit: int, offset: int, settings: Settings
 ) -> tuple[list[VtonTask], int]:
     query = db.query(VtonTask).filter(
-        VtonTask.user_id == user.id, VtonTask.purged_at.is_(None)
+        VtonTask.user_id == user.id,
+        VtonTask.purged_at.is_(None),
+        ~expired_tasks(settings),
     )
     total = query.count()
     items = (
@@ -416,7 +537,8 @@ async def delete_task_images(
     db: Session, storage: ProductStorage, user: User, task_id: str
 ) -> None:
     """Erase the user's photo and result now; the row stays for quota accounting."""
-    task = get_task(db, user, task_id)
+    # Owners may still erase an expired photo before the cleanup job runs.
+    task = _owned_task(db, user, task_id)
     if task.status == "processing":
         raise ConflictError(
             "Try-on is processing; try again shortly", code="vton_task_in_progress"

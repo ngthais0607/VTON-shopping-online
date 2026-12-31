@@ -6,6 +6,10 @@ __pycache__
 .venv
 venv
 .pytest_cache
+.pytest_temp
+pytest-cache
+.hypothesis
+.claude
 .ruff_cache
 .git
 .gitignore

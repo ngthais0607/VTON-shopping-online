@@ -53,6 +53,8 @@ class SmokeStack:
             "REFRESH_COOKIE_SECURE": "false",
             "EMAILS_ENABLED": "false",
             "EMAILS_CONSOLE_LOG": "false",
+            "VTON_FASHN_URL": "http://processor.invalid",
+            "VTON_HF_TOKEN": "",
         }
         for name in ("MARIADB", "REDIS", "MINIO", "MINIO_CONSOLE", "API", "FRONTEND"):
             self.values[name + "_PORT"] = available_port()
@@ -87,6 +89,7 @@ class SmokeStack:
                     "SMTP_",
                     "EMAILS_",
                     "REFRESH_COOKIE_",
+                    "VTON_",
                 )
             )
             and k not in self.values
@@ -139,6 +142,7 @@ class SmokeStack:
         by_service = {row["Service"]: row for row in containers}
         assert by_service["migrate"]["ExitCode"] == 0
         assert by_service["arq_worker"]["State"] == "running"
+        assert by_service["vton_worker"]["State"] == "running"
         for port, path in (("API_PORT", "/api/v1/health"), ("FRONTEND_PORT", "/")):
             with urlopen(
                 "http://127.0.0.1:" + self.values[port] + path, timeout=10
@@ -166,6 +170,9 @@ class SmokeStack:
         )
         self.compose(
             "exec", "-T", "arq_worker", "arq", "--check", "app.worker.WorkerSettings"
+        )
+        self.compose(
+            "exec", "-T", "vton_worker", "arq", "--check", "app.vton_worker.WorkerSettings"
         )
         self.compose(
             "exec",

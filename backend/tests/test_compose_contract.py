@@ -11,7 +11,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def resolve_compose(tmp_path, missing=None):
+def resolve_compose(tmp_path, missing=None, **overrides):
     if not shutil.which("docker"):
         pytest.skip("Docker CLI unavailable")
     values = {
@@ -27,6 +27,7 @@ def resolve_compose(tmp_path, missing=None):
         "NEXT_PUBLIC_IMAGE_HOST": "https://images.example.test",
         "MINIO_EXTERNAL_URL": "https://images.example.test",
     }
+    values.update(overrides)
     values.pop(missing, None)
     envfile = tmp_path / "compose.env"
     envfile.write_text("\n".join(f"{k}={v}" for k, v in values.items()))
@@ -36,7 +37,7 @@ def resolve_compose(tmp_path, missing=None):
         if k not in values
         and k != missing
         and not k.startswith(
-            ("MINIO_", "VIETQR_", "MARIADB_", "REDIS_", "NEXT_PUBLIC_")
+            ("MINIO_", "VIETQR_", "MARIADB_", "REDIS_", "NEXT_PUBLIC_", "VTON_")
         )
         and k not in {"DATABASE_URL", "SECRET_KEY", "APP_ENV", "CORS_ORIGINS"}
     }
@@ -73,6 +74,47 @@ def test_backend_services_receive_complete_restricted_settings(tmp_path):
     for name in ("mariadb", "redis", "minio"):
         assert all(port["host_ip"] == "127.0.0.1" for port in services[name]["ports"])
     assert "/api/v1/health" in str(services["api"]["healthcheck"])
+
+
+@pytest.mark.parametrize(
+    "asked, received", [({}, "0"), ({"DEMO_AUTO_PAY_SECONDS": "20"}, "20")]
+)
+def test_demo_auto_pay_reaches_api_and_worker_only_when_asked(
+    tmp_path, asked, received
+):
+    # The API schedules the payment and the worker makes it: one alone does nothing.
+    result = resolve_compose(tmp_path, **asked)
+    assert result.returncode == 0, result.stderr
+    services = json.loads(result.stdout)["services"]
+    for name in ("api", "arq_worker"):
+        assert services[name]["environment"]["DEMO_AUTO_PAY_SECONDS"] == received
+
+
+def test_compose_try_on_worker_and_api_share_processor_and_queue(tmp_path):
+    result = resolve_compose(
+        tmp_path,
+        VTON_QUEUE_NAME="try-on-test",
+        VTON_FASHN_URL="http://test-processor.invalid",
+        VTON_HF_TOKEN="worker-only-test-token",
+        VTON_RETENTION_HOURS="6",
+        VTON_ENABLED="false",
+    )
+    assert result.returncode == 0, result.stderr
+    services = json.loads(result.stdout)["services"]
+    worker = services["vton_worker"]
+    assert worker["command"] == ["arq", "app.vton_worker.WorkerSettings"]
+    assert (
+        worker["depends_on"]["migrate"]["condition"] == "service_completed_successfully"
+    )
+    for service in (worker, services["api"]):
+        env = service["environment"]
+        assert env["VTON_ENABLED"] == "false"
+        assert env["VTON_QUEUE_NAME"] == "try-on-test"
+        assert env["VTON_FASHN_URL"] == "http://test-processor.invalid"
+        assert env["VTON_RETENTION_HOURS"] == "6"
+    assert worker["environment"]["VTON_HF_TOKEN"] == "worker-only-test-token"
+    for name in ("api", "arq_worker", "frontend", "migrate"):
+        assert "VTON_HF_TOKEN" not in services[name]["environment"]
 
 
 @pytest.mark.parametrize(

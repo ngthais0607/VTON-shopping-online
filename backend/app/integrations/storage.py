@@ -1,4 +1,5 @@
 import json
+from datetime import datetime
 from typing import BinaryIO, Protocol
 
 from fastapi import Request
@@ -20,6 +21,8 @@ class ProductStorage(Protocol):
     def get(self, object_name: str) -> bytes: ...
 
     def delete(self, object_name: str) -> None: ...
+
+    def list_older(self, prefix: str, cutoff: datetime) -> list[str]: ...
 
     def public_url(self, object_name: str) -> str: ...
 
@@ -84,6 +87,16 @@ class MinioProductStorage:
             bucket_name=self._bucket,
             object_name=object_name,
         )
+
+    def list_older(self, prefix: str, cutoff: datetime) -> list[str]:
+        """Names under ``prefix`` last written before ``cutoff`` (naive UTC)."""
+        return [
+            item.object_name
+            for item in self._client.list_objects(
+                self._bucket, prefix=prefix, recursive=True
+            )
+            if item.last_modified.replace(tzinfo=None) < cutoff
+        ]
 
     def public_url(self, object_name: str) -> str:
         return f"{self._external_url}/{self._bucket}/{object_name}"

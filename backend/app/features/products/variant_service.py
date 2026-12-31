@@ -3,15 +3,17 @@ from __future__ import annotations
 import re
 from datetime import datetime, timezone
 
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session
 
 from app.core.errors import (
     BusinessRuleError,
     ConflictError,
     ResourceNotFoundError,
 )
+from app.features.orders.constants import OrderStatus
+from app.features.orders.model import Order, OrderItem
 from app.features.products.model import Product
 from app.features.products.service import _escape_like, invalidate_catalog_cache
 from app.features.products.variant_model import (
@@ -180,12 +182,35 @@ def update_variant(
     return variant
 
 
+def _unshipped_units(db: Session, variant_id: int) -> int:
+    """Units that open orders have claimed but that are still in the shop."""
+    units = (
+        db.query(func.sum(OrderItem.quantity))
+        .join(Order, Order.id == OrderItem.order_id)
+        .filter(
+            OrderItem.variant_id == variant_id,
+            Order.status.in_(
+                [
+                    OrderStatus.PENDING.value,
+                    OrderStatus.CONFIRMED.value,
+                    OrderStatus.PAID.value,
+                ]
+            ),
+        )
+        .scalar()
+    )
+    return int(units or 0)
+
+
 def adjust_variant_stock(
     db: Session,
     variant_id: int,
     command: VariantStockAdjustment,
     user_id: int | None = None,
 ) -> ProductVariant:
+    # Discard the read snapshot from authentication. Under REPEATABLE READ the open orders
+    # must be read after the variant lock, which every order change takes first.
+    db.rollback()
     variant = (
         db.query(ProductVariant)
         .filter(ProductVariant.id == variant_id)
@@ -199,7 +224,19 @@ def adjust_variant_stock(
         )
 
     old_stock = variant.stock_quantity or 0
-    if command.stock_quantity is not None:
+    committed_stock = (variant.reserved_quantity or 0) + (variant.sold_quantity or 0)
+    if command.counted_quantity is not None:
+        unshipped = _unshipped_units(db, variant.id)
+        if command.counted_quantity < unshipped:
+            raise BusinessRuleError(
+                f"Orders that have not been shipped need {unshipped} units. Count those "
+                "units too, or cancel the orders that cannot be filled.",
+                code="invalid_variant_inventory",
+            )
+        # Whatever is on the shelf beyond those units is free to sell.
+        new_stock = committed_stock + command.counted_quantity - unshipped
+        delta = new_stock - old_stock
+    elif command.stock_quantity is not None:
         new_stock = command.stock_quantity
         delta = new_stock - old_stock
     elif command.delta is not None:
@@ -207,11 +244,10 @@ def adjust_variant_stock(
         delta = command.delta
     else:
         raise BusinessRuleError(
-            "Either stock_quantity or delta must be provided",
+            "One of counted_quantity, delta or stock_quantity must be provided",
             code="invalid_variant_inventory",
         )
 
-    committed_stock = (variant.reserved_quantity or 0) + (variant.sold_quantity or 0)
     if new_stock < committed_stock:
         raise BusinessRuleError(
             "Stock cannot be set lower than reserved and sold quantities",
@@ -259,11 +295,11 @@ def get_variant_adjustments(
 
 
 def delete_variant(db: Session, variant_id: int) -> None:
+    # As in adjust_variant_stock: an order that arrives before the lock must be seen after it.
+    db.rollback()
     variant = (
         db.query(ProductVariant)
-        .options(selectinload(ProductVariant.order_items))
         .filter(ProductVariant.id == variant_id)
-        .populate_existing()
         .with_for_update()
         .first()
     )
@@ -274,11 +310,11 @@ def delete_variant(db: Session, variant_id: int) -> None:
         )
 
     # Order items and try-on history both reference the row: keep it, deactivated.
-    has_try_on = (
-        db.query(VtonTask.id).filter(VtonTask.variant_id == variant_id).first()
-        is not None
+    is_referenced = any(
+        db.query(model.id).filter(model.variant_id == variant_id).first() is not None
+        for model in (OrderItem, VtonTask)
     )
-    if variant.order_items or has_try_on:
+    if is_referenced:
         variant.is_active = False
         variant.updated_at = datetime.now(timezone.utc)
         db.commit()

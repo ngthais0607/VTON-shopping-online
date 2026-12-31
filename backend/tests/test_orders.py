@@ -840,7 +840,7 @@ def test_new_order_leaves_legacy_product_columns_null(
     )
     assert res.status_code == 201
     order_data = res.json()["orders"][0]
-    assert order_data["product_name"] == "Item A và 1 sản phẩm khác"
+    assert order_data["product_name"] == "Item A and 1 more"
     assert order_data["quantity"] == 3
     assert order_data["unit_price"] == 50.0
 

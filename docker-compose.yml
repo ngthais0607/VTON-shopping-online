@@ -16,7 +16,9 @@ x-backend-env: &backend-env
   VIETQR_BANK_NAME: ${VIETQR_BANK_NAME:-MB Bank}
   VIETQR_ACCOUNT_NAME: ${VIETQR_ACCOUNT_NAME:-TRUELOOK}
   VIETQR_WEBHOOK_SECRET: ${VIETQR_WEBHOOK_SECRET:-}
+  VIETQR_WEBHOOK_UTC_OFFSET_MINUTES: ${VIETQR_WEBHOOK_UTC_OFFSET_MINUTES:-420}
   ORDER_EXPIRE_MINUTES: ${ORDER_EXPIRE_MINUTES:-30}
+  DEMO_AUTO_PAY_SECONDS: ${DEMO_AUTO_PAY_SECONDS:-0}
   CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
   REFRESH_COOKIE_SECURE: ${REFRESH_COOKIE_SECURE:-true}
   REFRESH_COOKIE_SAMESITE: ${REFRESH_COOKIE_SAMESITE:-lax}
@@ -29,6 +31,19 @@ x-backend-env: &backend-env
   SMTP_PASSWORD: ${SMTP_PASSWORD:-}
   EMAILS_FROM_EMAIL: ${EMAILS_FROM_EMAIL:-noreply@truelook.com}
   EMAILS_FROM_NAME: ${EMAILS_FROM_NAME:-TrueLook E-Commerce}
+
+x-try-on-env: &try-on-env
+  <<: *backend-env
+  VTON_ENABLED: ${VTON_ENABLED:-true}
+  VTON_FASHN_URL: ${VTON_FASHN_URL:-https://fashn-ai-fashn-vton-1-5.hf.space}
+  VTON_QUEUE_NAME: ${VTON_QUEUE_NAME:-vton}
+  VTON_RETENTION_HOURS: ${VTON_RETENTION_HOURS:-24}
+  VTON_DAILY_QUOTA: ${VTON_DAILY_QUOTA:-10}
+  VTON_SERVICE_TIMEOUT_SECONDS: ${VTON_SERVICE_TIMEOUT_SECONDS:-3600}
+  VTON_STALE_PROCESSING_MINUTES: ${VTON_STALE_PROCESSING_MINUTES:-75}
+  VTON_MAX_ATTEMPTS: ${VTON_MAX_ATTEMPTS:-2}
+  VTON_CLOTH_TYPES: ${VTON_CLOTH_TYPES:-upper,lower,overall}
+  VTON_RESULT_CACHE: ${VTON_RESULT_CACHE:-true}
 
 services:
   mariadb:
@@ -97,7 +112,7 @@ services:
     restart: always
     ports:
       - "127.0.0.1:${API_PORT:-8000}:8000"
-    environment: *backend-env
+    environment: *try-on-env
     depends_on:
       mariadb:
         condition: service_healthy
@@ -118,7 +133,7 @@ services:
     command: arq app.worker.WorkerSettings
     restart: always
     environment: *backend-env
-    depends_on:
+    depends_on: &worker-dependencies
       redis:
         condition: service_healthy
       mariadb:
@@ -127,6 +142,15 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+
+  vton_worker:
+    build: ./backend
+    command: arq app.vton_worker.WorkerSettings
+    restart: always
+    environment:
+      <<: *try-on-env
+      VTON_HF_TOKEN: ${VTON_HF_TOKEN:-}
+    depends_on: *worker-dependencies
 
   frontend:
     build:

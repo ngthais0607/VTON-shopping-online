@@ -1,12 +1,18 @@
 <!DOCTYPE html>
 <html>
-<head><meta charset="utf-8"><title>Xác nhận Thanh toán</title></head>
+<head><meta charset="utf-8"><title>Payment received</title></head>
 <body style="font-family: Arial, sans-serif; background-color: #f4f4f4; padding: 20px;">
   <div style="max-width: 600px; margin: 0 auto; background: #ffffff; padding: 20px; border-radius: 8px;">
-    <h2 style="color: #10B981;">LuxeStore - Thanh toán Thành công #{{ order_id }}</h2>
-    <p>Xin chào {{ user_name }},</p>
-    <p>Chúng tôi đã nhận được thanh toán số tiền <strong>{{ amount }} {{ currency }}</strong> cho đơn hàng #{{ order_id }}.</p>
-    <p>Đơn hàng đang được chuẩn bị để giao đến bạn sớm nhất!</p>
+    <h2 style="color: #10B981;">TrueLook - Payment received #{{ order_id }}</h2>
+    <p>Hi {{ user_name }},</p>
+    <p>We have received your payment of <strong>{{ amount }}</strong> for order #{{ order_id }}.</p>
+    {% if status == "paid" %}
+    <p>Your order is being prepared and will be sent to you as soon as possible.</p>
+    {% elif status == "shipped" %}
+    <p>Your order is on its way to you.</p>
+    {% elif status == "delivered" %}
+    <p>Your order has been delivered. Thank you for shopping at TrueLook!</p>
+    {% endif %}
   </div>
 </body>
 </html>

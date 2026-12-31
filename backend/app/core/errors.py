@@ -125,7 +125,7 @@ def register_error_handlers(app: FastAPI) -> None:
         _request: Request,
         exc: Exception,
     ) -> JSONResponse:
-        # An id or number beyond what the database can hold (SQLite raises OverflowError, PostgreSQL a
+        # An id or number beyond what the database can hold (SQLite raises OverflowError, MariaDB a
         # DataError) is a bad request, not a server fault.
         logger.info("Rejected out-of-range value: %s", type(exc).__name__)
         response = ErrorResponse(
@@ -139,7 +139,7 @@ def register_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(Exception)
     async def handle_unexpected_error(
-        _request: Request,
+        request: Request,
         exc: Exception,
     ) -> JSONResponse:
         logger.error(
@@ -150,7 +150,10 @@ def register_error_handlers(app: FastAPI) -> None:
             code="internal_server_error",
             message="Internal server error",
         )
+        # This response skips the middleware that adds the id to every other one.
+        request_id = getattr(request.state, "request_id", None)
         return JSONResponse(
             status_code=500,
             content=response.model_dump(mode="json"),
+            headers={"X-Request-ID": request_id} if request_id else None,
         )

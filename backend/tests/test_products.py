@@ -599,6 +599,73 @@ def test_get_product_facets(client, db_session):
     assert facets["price_max"] == 200.0
 
 
+def persist_color(db_session, color_name: str, codes: list[str | None]) -> Product:
+    """One product whose variants carry these colour codes, entered in this order."""
+    from tests.factories import make_product, make_variant
+
+    product = make_product(db_session, auto_create_variant=False)
+    for number, code in enumerate(codes):
+        make_variant(
+            db_session,
+            product_id=product.id,
+            size=f"S{number}",
+            color_name=color_name,
+            color_hex=code,
+        )
+    db_session.commit()
+    return product
+
+
+def facet_colors(client) -> list[tuple[str, str | None]]:
+    response = client.get(f"{PRODUCTS_PATH}/facets")
+    assert response.status_code == 200
+    return [(color["name"], color["hex"]) for color in response.json()["colors"]]
+
+
+@pytest.mark.parametrize(
+    "rare, common", [("#1C1C1C", "#000000"), ("#000000", "#1C1C1C")]
+)
+def test_facet_color_shows_the_code_most_variants_use(client, db_session, rare, common):
+    persist_color(db_session, "Black", [rare])
+    persist_color(db_session, "Black", [common, common])
+
+    assert facet_colors(client) == [("Black", common)]
+
+
+@pytest.mark.parametrize(
+    "first, second", [("#1C1C1C", "#000000"), ("#000000", "#1C1C1C")]
+)
+def test_facet_color_tie_shows_the_code_entered_first(
+    client, db_session, first, second
+):
+    persist_color(db_session, "Black", [first, second, second, first])
+
+    assert facet_colors(client) == [("Black", first)]
+
+
+def test_facet_color_without_a_code_never_hides_a_known_one(client, db_session):
+    persist_color(db_session, "Black", [None, None, "#000000"])
+    persist_color(db_session, "Red", [None])
+
+    assert facet_colors(client) == [("Black", "#000000"), ("Red", None)]
+
+
+def test_facet_color_ignores_codes_of_hidden_variants(client, db_session):
+    product = persist_color(db_session, "Black", ["#1C1C1C", "#1C1C1C", "#000000"])
+    for variant in product.variants[:2]:
+        variant.is_active = False
+    db_session.commit()
+
+    assert facet_colors(client) == [("Black", "#000000")]
+
+
+def test_facet_lists_a_color_once_when_only_letter_case_differs(client, db_session):
+    persist_color(db_session, "black", ["#1C1C1C"])
+    persist_color(db_session, "Black", ["#000000", "#000000"])
+
+    assert facet_colors(client) == [("Black", "#000000")]
+
+
 def test_list_products_fashion_filters(client, db_session):
     root_cat = persist_category(db_session, name="Fashion")
     sub_cat = persist_category(db_session, name="Shoes", parent_id=root_cat.id)
@@ -836,6 +903,41 @@ def test_list_products_multi_value_filters(client, db_session):
     assert res_color.status_code == 200
     color_ids = {item["id"] for item in res_color.json()["items"]}
     assert p1.id in color_ids and p3.id in color_ids and p2.id not in color_ids
+
+
+def test_brand_and_color_filters_match_the_whole_name(client, db_session):
+    from app.features.products.variant_model import ProductVariant
+
+    rows = [
+        ("TrueLook", "Black"),
+        ("TrueLook Atelier", "Jet Black"),
+        ("Long, Short & Co", "Black, White"),
+    ]
+    ids = {}
+    for brand, color in rows:
+        product = persist_product(db_session, name=f"{brand} shirt", brand=brand)
+        ids[brand] = product.id
+        db_session.add(
+            ProductVariant(
+                product_id=product.id,
+                sku=f"NAME-{product.id}",
+                size="M",
+                color_name=color,
+                stock_quantity=5,
+                is_active=True,
+            )
+        )
+    db_session.commit()
+
+    def found(**params):
+        response = client.get(PRODUCTS_PATH, params=params)
+        assert response.status_code == 200
+        return [item["id"] for item in response.json()["items"]]
+
+    # The shop sends a name exactly as the filter list shows it, commas included.
+    for brand, color in rows:
+        assert found(brand=brand) == [ids[brand]], brand
+        assert found(color=color) == [ids[brand]], color
 
 
 def test_low_stock_filter_respects_settings_threshold(client, db_session, monkeypatch):

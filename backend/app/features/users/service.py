@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+import re
+import secrets
 from datetime import datetime, timezone
 
 from fastapi import BackgroundTasks
@@ -26,6 +28,7 @@ from app.core.security import (
 from app.features.users import sessions
 from app.features.users.model import User
 from app.features.users.schemas import (
+    USERNAME_PATTERN,
     LoginCommand,
     PasswordChange,
     TokenPair,
@@ -98,14 +101,11 @@ def register_user(
 
 
 def login_user(db: Session, command: LoginCommand) -> TokenPair:
+    # One column only: a username that copies someone's email must not match their login.
+    column = User.email if "@" in command.identifier else User.username
     user = (
         _active_users_query(db)
-        .filter(
-            or_(
-                User.email == command.identifier,
-                User.username == command.identifier,
-            )
-        )
+        .filter(column == command.identifier)
         .populate_existing()
         .with_for_update()
         .first()
@@ -236,10 +236,21 @@ def delete_user(db: Session, user_id: int, actor: User) -> None:
     _commit_user(db, user, refresh=False)
 
 
+def _username_from_email(db: Session, email: str) -> str:
+    # Customers never choose this name, so a taken one gets a suffix rather than an
+    # error about a field that the sign-up form does not have.
+    local_part = email.split("@", 1)[0]
+    username = re.sub(r"[^A-Za-z0-9._-]", "", local_part)[:90] or "user"
+    if db.query(User.id).filter(User.username == username).first() is None:
+        return username
+    return f"{username}-{secrets.token_hex(3)}"
+
+
 def _create_user(db: Session, command: UserCreate) -> User:
-    _ensure_unique_user(db, username=command.username, email=command.email)
+    username = command.username or _username_from_email(db, command.email)
+    _ensure_unique_user(db, username=username, email=command.email)
     user = User(
-        username=command.username,
+        username=username,
         email=command.email,
         password_hash=hash_password(command.password),
         first_name=command.first_name,
@@ -254,6 +265,11 @@ def _update_user(db: Session, user: User, command: UserPatch) -> User:
     changes = command.model_dump(exclude_unset=True)
     username = changes.get("username", user.username)
     email = changes.get("email", user.email)
+    if username != user.username and not re.fullmatch(USERNAME_PATTERN, username):
+        raise BusinessRuleError(
+            "Username may contain only letters, digits, dots, hyphens and underscores",
+            code="invalid_username",
+        )
     _ensure_unique_user(
         db,
         username=username,

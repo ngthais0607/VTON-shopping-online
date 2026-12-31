@@ -11,7 +11,13 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.core.config import Settings, get_settings
 from app.core.errors import COMMON_ERROR_RESPONSES, register_error_handlers
+from app.core.log_config import configure_logging, request_id_var
 from app.core.rate_limiter import limiter
+from app.core.request_limits import (
+    MAX_REQUEST_MB,
+    RequestSizeLimitMiddleware,
+    handle_request_too_large,
+)
 from app.features.categories.router import router as categories_router
 from app.features.dashboard.router import router as dashboard_router
 from app.features.health.router import router as health_router
@@ -34,6 +40,8 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
             incoming if _REQUEST_ID_RE.fullmatch(incoming) else str(uuid.uuid4())
         )
         request.state.request_id = request_id
+        # Not reset: the handler for unexpected errors logs after this middleware ends.
+        request_id_var.set(request_id)
         response = await call_next(request)
         response.headers["X-Request-ID"] = request_id
         return response
@@ -51,6 +59,7 @@ async def lifespan(application: FastAPI) -> AsyncGenerator[None, None]:
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
+    configure_logging()
     application_settings = settings or get_settings()
     application = FastAPI(
         title="TrueLook E-Commerce Platform",
@@ -66,8 +75,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         RateLimitExceeded,
         _rate_limit_exceeded_handler,
     )
+    application.add_exception_handler(413, handle_request_too_large)
     register_error_handlers(application)
 
+    # The last one added runs first: a refused body still gets its request id and CORS
+    # headers, without which the browser could not read the error.
+    application.add_middleware(
+        RequestSizeLimitMiddleware, max_body_size=MAX_REQUEST_MB * 1024 * 1024
+    )
     application.add_middleware(RequestIDMiddleware)
     application.add_middleware(
         CORSMiddleware,

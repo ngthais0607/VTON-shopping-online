@@ -56,7 +56,6 @@ def upgrade():
         "vton_tasks",
         ["user_id"],
         unique=True,
-        postgresql_where=sa.text(ACTIVE),
         sqlite_where=sa.text(ACTIVE),
     )
 

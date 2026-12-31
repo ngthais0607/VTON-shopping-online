@@ -91,9 +91,10 @@ def test_cod_delivery_lifecycle_transitions():
     assert variant.reserved_quantity == 2
     assert variant.sold_quantity == 0
 
-    # delivered -> paid (COD receipt upon delivery: unreserves and marks sold)
+    # COD receipt settles payment without losing delivery progress.
     apply_order_transition(order, OrderStatus.PAID)
-    assert order.status == OrderStatus.PAID.value
+    assert order.status == OrderStatus.DELIVERED.value
+    assert order.paid_at is not None
     assert variant.reserved_quantity == 0
     assert variant.sold_quantity == 2
 

@@ -1,5 +1,6 @@
 import argparse
 import getpass
+import re
 import sys
 from typing import Sequence
 
@@ -9,13 +10,19 @@ from sqlalchemy.orm import Session
 
 from app.core.security import hash_password
 from app.features.users.model import User
-from app.features.users.schemas import _validate_new_password
+from app.features.users.schemas import USERNAME_PATTERN, _validate_new_password
 
 
 def create_admin(email: str, username: str, session: Session | None = None) -> int:
     username = username.strip()
     if not username or len(username) > 100:
         print("Error: Username must be between 1 and 100 characters", file=sys.stderr)
+        return 1
+    if not re.fullmatch(USERNAME_PATTERN, username):
+        print(
+            "Error: Username may contain only letters, digits, dots, hyphens and underscores",
+            file=sys.stderr,
+        )
         return 1
 
     try:

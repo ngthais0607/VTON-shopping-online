@@ -28,7 +28,6 @@ from app.features.vton.mapping import (
     CATEGORY_CLOTH_TYPES,
     LOWER,
     OVERALL,
-    PARENT_CLOTH_TYPES,
     UPPER,
 )
 
@@ -337,7 +336,7 @@ def preset_for_category(category: Any) -> SizeChartPreset | None:
     if key is None:
         cloth_type = CATEGORY_CLOTH_TYPES.get(category.slug)
         if cloth_type is None and getattr(category, "parent", None) is not None:
-            cloth_type = PARENT_CLOTH_TYPES.get(category.parent.slug)
+            cloth_type = CATEGORY_CLOTH_TYPES.get(category.parent.slug)
         key = CLOTH_TYPE_PRESET.get(cloth_type) if cloth_type else None
     return PRESETS_BY_KEY.get(key) if key else None
 

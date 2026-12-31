@@ -46,6 +46,15 @@ if config.config_file_name is not None:
 target_metadata = Base.metadata
 
 
+def include_object(obj, name, type_, reflected, compare_to):
+    """Leave out the one rule MariaDB keeps in another form than VtonTask declares.
+
+    One running try-on per shopper is a partial index in the model. MariaDB has none, so
+    there a generated column carries it; a generated migration must not replace that.
+    """
+    return name not in ("active_user_id", "uq_vton_tasks_one_active_per_user")
+
+
 def run_migrations_offline() -> None:
     """Run migrations in 'offline' mode."""
     url = config.get_main_option("sqlalchemy.url")
@@ -72,10 +81,12 @@ def run_migrations_online() -> None:
 
     with connectable.connect() as connection:
         is_sqlite = connection.dialect.name == "sqlite"
+        is_mariadb = connection.dialect.name in ("mysql", "mariadb")
         context.configure(
             connection=connection,
             target_metadata=target_metadata,
             render_as_batch=is_sqlite,
+            include_object=include_object if is_mariadb else None,
         )
 
         with context.begin_transaction():

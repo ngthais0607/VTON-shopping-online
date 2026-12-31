@@ -267,7 +267,8 @@ def test_two_orders_sharing_product_preserve_both_transitions(
         customer_phone="0912345678",
         shipping_address="123 Integration Street",
         payment_method="vietqr",
-        expires_at=datetime.now(timezone.utc) - timedelta(minutes=1),
+        expires_at=datetime.now(timezone.utc)
+        + timedelta(minutes=-1 if use_expiration_service else 30),
     )
     item2 = OrderItem(
         order=second,

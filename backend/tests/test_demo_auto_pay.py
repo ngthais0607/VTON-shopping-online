@@ -68,10 +68,11 @@ def test_checkout_schedules_delayed_auto_pay_when_enabled(
     ]
 
 
+@pytest.mark.parametrize("env", ["production", "Production"])
 def test_auto_pay_is_never_scheduled_in_production(
-    client, db_session, mock_user_auth, queue, auto_pay_env
+    client, db_session, mock_user_auth, queue, auto_pay_env, env
 ):
-    auto_pay_env(15, env="production")
+    auto_pay_env(15, env=env)
     _vietqr_checkout(client, db_session)
     assert _auto_pay_calls(queue) == []
 
@@ -100,6 +101,32 @@ def test_job_marks_pending_order_paid_through_webhook_logic(db_session, auto_pay
     assert product.reserved_quantity == 0 and product.sold_quantity == 1
     payment = db_session.query(Payment).filter(Payment.order_id == order.id).one()
     assert payment.provider_transaction_id.startswith("DEMO-")
+
+
+def test_tracking_credits_no_administrator_for_an_automatic_payment(
+    client, db_session, auto_pay_env
+):
+    auto_pay_env(15)
+    order, _ = setup_test_order(db_session)
+    assert demo_auto_pay_order(db_session, order.id) is True
+
+    tracking = client.get(f"/api/v1/orders/track/{order.public_code}").json()
+    payment_step = tracking["timeline"][1]
+    assert payment_step["completed"] is True
+    assert "administrator" not in payment_step["description"]
+
+
+def test_tracking_credits_the_administrator_who_confirmed_a_payment(
+    client, db_session, mock_admin_auth
+):
+    order, _ = setup_test_order(db_session)
+    confirmed = client.put(f"/api/v1/orders/{order.id}/status", json={"status": "paid"})
+    assert confirmed.status_code == 200
+
+    tracking = client.get(f"/api/v1/orders/track/{order.public_code}").json()
+    payment_step = tracking["timeline"][1]
+    assert payment_step["completed"] is True
+    assert "administrator" in payment_step["description"]
 
 
 def test_job_is_a_noop_when_order_already_paid_or_disabled(db_session, auto_pay_env):

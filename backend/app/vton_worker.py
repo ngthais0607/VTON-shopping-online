@@ -6,16 +6,16 @@ Long inference must never share a worker with order e-mails or expiry; run with:
 
 import logging
 
-from arq.cron import cron
-
 from app.core.config import get_settings
 from app.core.database import SessionLocal
+from app.core.log_config import configure_logging
 from app.features import models_registry  # noqa: F401
-from app.integrations.queue import parse_redis_settings
+from app.integrations.queue import cron_skipping_missed, parse_redis_settings
 from app.integrations.storage import MinioProductStorage
 from app.integrations.vton_engine import CachedVtonEngine, create_vton_engine
 from app.jobs import vton as vton_jobs
 
+configure_logging()
 logger = logging.getLogger(__name__)
 
 
@@ -90,13 +90,15 @@ class WorkerSettings:
     on_startup = startup
     functions = [process_vton_task]
     cron_jobs = [
-        cron(cron_recover_vton_tasks, second={0, 30}),
-        cron(cron_purge_vton_data, minute={7}),
+        cron_skipping_missed(cron_recover_vton_tasks, second={0, 30}),
+        cron_skipping_missed(cron_purge_vton_data, minute={7}),
     ]
     redis_settings = get_redis_settings()
     queue_name = get_settings().vton_queue_name
     max_jobs = 1
-    max_tries = 1
+    # Lets ARQ run a job again after a stop cut it short. Drawing attempts are
+    # counted in the database (VTON_MAX_ATTEMPTS), not here.
+    max_tries = 5
     # Results are not retained so a recovered task can reuse its job_id.
     keep_result = 0
     job_timeout = get_settings().vton_service_timeout_seconds + 60

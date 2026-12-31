@@ -11,6 +11,9 @@ from pydantic import (
 
 from app.core.schemas import UtcDatetime
 
+# No "@": at login, an identifier that has one is always an email.
+USERNAME_PATTERN = r"^[A-Za-z0-9._-]+$"
+
 
 def _validate_new_password(password: str) -> str:
     if len(password.encode("utf-8")) > 72 or "\x00" in password:
@@ -19,7 +22,10 @@ def _validate_new_password(password: str) -> str:
 
 
 class UserCreate(BaseModel):
-    username: str = Field(min_length=1, max_length=100)
+    # Without one, the account gets a username made from its email.
+    username: str | None = Field(
+        default=None, min_length=1, max_length=100, pattern=USERNAME_PATTERN
+    )
     email: EmailStr
     password: str = Field(min_length=8, max_length=255)
     first_name: str | None = Field(default=None, max_length=255)
@@ -32,6 +38,8 @@ class UserCreate(BaseModel):
 
 
 class UserPatch(BaseModel):
+    # The service checks USERNAME_PATTERN, and only for a changed username: the profile
+    # forms always send the current one, which may be older than the rule.
     username: str | None = Field(default=None, min_length=1, max_length=100)
     email: EmailStr | None = Field(default=None)
     first_name: str | None = Field(default=None, max_length=255)

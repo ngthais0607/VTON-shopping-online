@@ -85,6 +85,18 @@ def test_stock_filter_applies_to_selected_variant(db_session, stock_status, expe
     assert page.total == expected
 
 
+def test_variants_keep_the_order_they_were_added_in(db_session):
+    # The product page opens on the first one, so an index must not decide which it is.
+    product = make_product(db_session, auto_create_variant=False)
+    for size, is_active in (("S", True), ("M", False), ("L", True), ("XL", True)):
+        make_variant(db_session, product_id=product.id, size=size, is_active=is_active)
+    db_session.expire_all()
+
+    listed = service.list_products(db_session, ProductFilters(), is_admin=True)
+    assert [v.size for v in listed.items[0].variants] == ["S", "M", "L", "XL"]
+    assert listed.items[0].available_sizes == ["S", "L", "XL"]
+
+
 def test_duplicate_sku_rolls_back_product_and_preserves_session(db_session):
     product = make_product(db_session)
     sku = product.variants[0].sku

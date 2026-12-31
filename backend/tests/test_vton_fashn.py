@@ -135,6 +135,39 @@ def test_failed_generation_can_be_retried(space):
     assert info.value.code == "engine_error" and info.value.retryable
 
 
+def test_provider_timeout_is_distinct_from_a_generation_error():
+    def slow_space(request):
+        raise httpx.ReadTimeout("waiting for provider", request=request)
+
+    with pytest.raises(VtonEngineError) as info:
+        run(slow_space)
+    assert info.value.code == "engine_timeout" and info.value.retryable
+
+
+@pytest.mark.parametrize(
+    "space",
+    [
+        FakeSpace(upload_status=429),
+        FakeSpace(events='event: error\ndata: "ZeroGPU quota exceeded (test)"\n\n'),
+    ],
+    ids=["rate-limited", "gpu-quota"],
+)
+def test_explicit_provider_limit_does_not_resubmit_photos(space, caplog):
+    with pytest.raises(VtonEngineError) as info:
+        run(space)
+    assert info.value.code == "engine_rate_limited"
+    assert not info.value.retryable
+    assert "ZeroGPU quota exceeded (test)" not in caplog.text
+
+
+def test_unknown_provider_error_is_retryable_without_logging_provider_data(caplog):
+    space = FakeSpace(events='event: error\ndata: "private sample metadata"\n\n')
+    with pytest.raises(VtonEngineError) as info:
+        run(space)
+    assert info.value.code == "engine_error" and info.value.retryable
+    assert "private sample metadata" not in caplog.text
+
+
 def test_result_is_only_downloaded_from_the_configured_host():
     space = FakeSpace(result_url="http://169.254.169.254/latest/meta-data")
 

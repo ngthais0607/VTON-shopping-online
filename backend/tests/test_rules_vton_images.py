@@ -84,7 +84,7 @@ def upload(
         (b"hello", "image/png"),
         (b"<svg onload=alert(1)/>", "image/svg+xml"),
         (b"<html>", "image/jpeg"),
-        (PNG_HEADER + b"0" * 10_000_000, "image/png"),  # right header, undecodable body
+        (PNG_HEADER + b"0" * 4_000_000, "image/png"),  # right header, undecodable body
     ],
     ids=["empty", "text", "svg", "html", "png-header-junk-body"],
 )

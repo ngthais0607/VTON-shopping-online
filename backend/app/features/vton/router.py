@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.core.database import get_db
 from app.core.rate_limiter import limiter
-from app.core.security import get_current_user
+from app.core.security import get_current_user, get_current_user_optional
 from app.features.users.model import User
 from app.features.vton import service
 from app.features.vton.schemas import (
@@ -45,8 +45,10 @@ def get_eligibility(
     image_id: str | None = Query(default=None, max_length=100),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_app_settings),
+    current_user: User | None = Depends(get_current_user_optional),
 ):
-    return service.get_eligibility(db, settings, product_id, color, image_id)
+    is_admin = bool(current_user and current_user.role == "admin")
+    return service.get_eligibility(db, settings, product_id, color, image_id, is_admin)
 
 
 @router.get("/quota", response_model=VtonQuotaResponse, summary="Try-on quota")
@@ -72,6 +74,11 @@ async def create_task(
     variant_id: int | None = Form(default=None),
     image_id: str | None = Form(default=None, max_length=100),
     consent: bool = Form(default=False),
+    processor_key: str | None = Form(
+        default=None,
+        max_length=64,
+        description="Current processor_key from /vton/quota",
+    ),
     idempotency_key: str | None = Header(default=None, max_length=64),
     db: Session = Depends(get_db),
     storage: ProductStorage = Depends(get_product_storage),
@@ -92,6 +99,7 @@ async def create_task(
         filename=person_image.filename or "",
         content_type=person_image.content_type or "",
         consent=consent,
+        processor_key=processor_key,
         idempotency_key=idempotency_key,
     )
 
@@ -101,29 +109,32 @@ def list_tasks(
     limit: int = Query(default=10, ge=1, le=50),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
+    settings: Settings = Depends(get_app_settings),
     current_user: User = Depends(get_current_user),
 ):
-    items, total = service.list_tasks(db, current_user, limit, offset)
+    items, total = service.list_tasks(db, current_user, limit, offset, settings)
     return VtonTaskPage(items=items, total=total)
 
 
 @router.get("/tasks/{task_id}", response_model=VtonTaskResponse, summary="Get a try-on")
 def get_task(
     task_id: str,
+    settings: Settings = Depends(get_app_settings),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    return service.get_task(db, current_user, task_id)
+    return service.get_task(db, current_user, task_id, settings)
 
 
 @router.get("/tasks/{task_id}/person", summary="Download the submitted photo")
 async def get_person_image(
     task_id: str,
+    settings: Settings = Depends(get_app_settings),
     db: Session = Depends(get_db),
     storage: ProductStorage = Depends(get_product_storage),
     current_user: User = Depends(get_current_user),
 ):
-    task = service.get_task(db, current_user, task_id)
+    task = service.get_task(db, current_user, task_id, settings)
     image = await service.read_task_image(storage, task, "person")
     return Response(
         content=image.content,
@@ -135,11 +146,12 @@ async def get_person_image(
 @router.get("/tasks/{task_id}/result", summary="Download the try-on result")
 async def get_result_image(
     task_id: str,
+    settings: Settings = Depends(get_app_settings),
     db: Session = Depends(get_db),
     storage: ProductStorage = Depends(get_product_storage),
     current_user: User = Depends(get_current_user),
 ):
-    task = service.get_task(db, current_user, task_id)
+    task = service.get_task(db, current_user, task_id, settings)
     image = await service.read_task_image(storage, task, "result")
     return Response(
         content=image.content,

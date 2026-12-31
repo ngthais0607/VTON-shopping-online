@@ -17,7 +17,11 @@ from app.core.rate_limiter import limiter
 from app.core.schemas import Page
 from app.core.security import get_current_admin, get_current_user
 from app.features.users import service
-from app.features.users.login_limits import login_identifier_key, prepare_login_command
+from app.features.users.login_limits import (
+    login_identifier_key,
+    prepare_login_command,
+    refresh_session_key,
+)
 from app.features.users.model import User
 from app.features.users.schemas import (
     LoginCommand,
@@ -67,7 +71,7 @@ def login_user(
 
 
 @router.post("/refresh", response_model=TokenResponse, summary="Refresh session")
-@limiter.limit("30/minute")
+@limiter.limit("30/minute", key_func=refresh_session_key)
 def refresh_user_session(
     request: Request,
     response: Response,

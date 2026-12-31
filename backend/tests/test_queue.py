@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from urllib.parse import quote
 
@@ -11,6 +12,7 @@ from app.integrations import queue as queue_module
 from app.integrations.queue import (
     ArqTaskQueue,
     create_task_queue,
+    cron_skipping_missed,
     get_task_queue,
     parse_redis_settings,
 )
@@ -205,3 +207,21 @@ def test_queue_dependency_is_owned_by_app_not_global_cache(monkeypatch):
     second = create_app(settings)
     assert get_task_queue(SimpleNamespace(app=first)) is first.state.task_queue
     assert first.state.task_queue is not second.state.task_queue
+
+
+def test_recurring_job_counts_from_its_slot_or_from_now_whichever_is_later():
+    async def job(ctx): ...
+
+    recurring = cron_skipping_missed(job, second={0, 30})
+
+    # ARQ queues a slot up to a second early; the same slot must not come up again.
+    recurring.calculate_next(
+        datetime(2100, 1, 1, 0, 0, 30, 123456, tzinfo=timezone.utc)
+    )
+    assert recurring.next_run == datetime(
+        2100, 1, 1, 0, 1, 0, 123456, tzinfo=timezone.utc
+    )
+
+    now = datetime.now(timezone.utc)
+    recurring.calculate_next(datetime(2000, 1, 1, tzinfo=timezone.utc))
+    assert now < recurring.next_run <= now + timedelta(seconds=32)

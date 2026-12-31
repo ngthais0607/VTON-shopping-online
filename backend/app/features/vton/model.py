@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 
 from sqlalchemy import (
+    CheckConstraint,
     Column,
     DateTime,
     ForeignKey,
@@ -12,6 +13,8 @@ from sqlalchemy import (
 )
 
 from app.core.database import Base
+
+STATUSES = ("queued", "processing", "succeeded", "failed")
 
 
 def _utcnow() -> datetime:
@@ -26,19 +29,19 @@ class VtonTask(Base):
         UniqueConstraint(
             "user_id", "idempotency_key", name="uq_vton_tasks_user_idempotency"
         ),
+        CheckConstraint(f"status IN {STATUSES}", name="ck_vton_tasks_status_known"),
         Index("ix_vton_tasks_user_created", "user_id", "created_at"),
         Index("ix_vton_tasks_status_created", "status", "created_at"),
         # Hard guarantee of "one active try-on per user" under concurrent requests.
-        # Partial index on SQLite/PostgreSQL only: MySQL/MariaDB ignore the WHERE clause and
+        # Partial index on SQLite only: MySQL/MariaDB ignore the WHERE clause and
         # would build a plain UNIQUE(user_id). There the migration adds a generated column
         # (active_user_id) instead, which the ORM never touches.
         Index(
             "uq_vton_tasks_one_active_per_user",
             "user_id",
             unique=True,
-            postgresql_where=text("status IN ('queued', 'processing')"),
             sqlite_where=text("status IN ('queued', 'processing')"),
-        ).ddl_if(dialect=("sqlite", "postgresql")),
+        ).ddl_if(dialect="sqlite"),
     )
 
     id = Column(String(36), primary_key=True)
@@ -58,6 +61,8 @@ class VtonTask(Base):
     result_object = Column(String(255), nullable=True)
 
     consent_at = Column(DateTime, nullable=False)
+    processor_key = Column(String(64), nullable=True)
+    expires_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, nullable=False, default=_utcnow)
     started_at = Column(DateTime, nullable=True)
     finished_at = Column(DateTime, nullable=True)

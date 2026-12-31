@@ -16,6 +16,8 @@ class VtonQuotaResponse(BaseModel):
     used: int
     remaining: int
     retention_hours: int
+    processor: str
+    processor_key: str
 
 
 class VtonTaskResponse(BaseModel):

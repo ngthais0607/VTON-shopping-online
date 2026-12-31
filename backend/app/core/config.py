@@ -1,5 +1,5 @@
 from functools import lru_cache
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     BeforeValidator,
@@ -28,7 +28,8 @@ class Settings(BaseSettings):
     )
 
     database_url: str = "sqlite:///./app.db"
-    app_env: str = "development"
+    # Only these names: a value such as `prod` must stop startup, not pass for development.
+    app_env: Literal["development", "test", "staging", "production"] = "development"
 
     secret_key: str = Field(min_length=32)
     jwt_algorithm: str = "HS256"
@@ -60,6 +61,8 @@ class Settings(BaseSettings):
     vietqr_account_no: str = Field(min_length=1)
     vietqr_account_name: str = "TRUELOOK"
     vietqr_webhook_secret: str = ""
+    # Offset for webhook transacted_at values sent without one (Vietnam: UTC+7).
+    vietqr_webhook_utc_offset_minutes: int = Field(default=420, ge=-720, le=840)
     # Demo only: auto-confirm VietQR orders after N seconds (0 = off). Ignored in production.
     demo_auto_pay_seconds: int = Field(default=0, ge=0)
 
@@ -90,6 +93,11 @@ class Settings(BaseSettings):
     smtp_password: str = ""
     emails_from_email: str = "noreply@truelook.com"
     emails_from_name: str = "TrueLook E-Commerce"
+
+    @field_validator("app_env", mode="before")
+    @classmethod
+    def normalize_app_env(cls, value: Any) -> Any:
+        return value.strip().lower() if isinstance(value, str) else value
 
     @field_validator("minio_external_url", mode="before")
     @classmethod

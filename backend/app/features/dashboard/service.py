@@ -17,6 +17,15 @@ from app.features.products.schemas import CategorySummary
 from app.features.products.variant_model import ProductVariant
 
 
+def _has_payment():
+    # A later duplicate or mismatch does not reverse an existing receipt.
+    return or_(
+        Order.status == OrderStatus.PAID.value,
+        Order.paid_at.isnot(None),
+        Order.payments.any(Payment.status == "paid"),
+    )
+
+
 def _available_stock():
     return func.coalesce(
         select(
@@ -75,11 +84,7 @@ def get_metrics(db: Session, use_cache: bool = True) -> DashboardMetrics:
                             Order.status.notin_(
                                 [OrderStatus.CANCELLED.value, OrderStatus.EXPIRED.value]
                             )
-                            & or_(
-                                Order.status == OrderStatus.PAID.value,
-                                Order.paid_at.isnot(None),
-                                Order.payments.any(Payment.status == "paid"),
-                            ),
+                            & _has_payment(),
                             Order.total_amount,
                         ),
                         else_=0,
@@ -133,7 +138,9 @@ def get_recent_orders(db: Session, limit: int) -> list[RecentOrderSummary]:
             Order.currency,
             Order.status,
             Order.created_at,
-            latest_payment_status.label("payment_status"),
+            case((_has_payment(), "paid"), else_=latest_payment_status).label(
+                "payment_status"
+            ),
         )
         .order_by(Order.created_at.desc(), Order.id.desc())
         .limit(limit)
@@ -142,10 +149,9 @@ def get_recent_orders(db: Session, limit: int) -> list[RecentOrderSummary]:
     for row in rows:
         if row.payment_status is not None:
             payment_status = row.payment_status
-        elif row.status == OrderStatus.PAID.value:
-            payment_status = "paid"
-        elif row.status == OrderStatus.EXPIRED.value:
-            payment_status = "failed"
+        elif row.status in (OrderStatus.CANCELLED.value, OrderStatus.EXPIRED.value):
+            # No payment was recorded: use the same word as the order page.
+            payment_status = row.status
         else:
             payment_status = "pending"
         summaries.append(
@@ -199,6 +205,7 @@ def get_low_stock_products(db: Session, limit: int) -> list[LowStockProductSumma
         select(
             Product.id,
             Product.name,
+            Product.is_active,
             variant_stock.label("stock_quantity"),
             variant_reserved.label("reserved_quantity"),
             variant_sold.label("sold_quantity"),
@@ -220,6 +227,7 @@ def get_low_stock_products(db: Session, limit: int) -> list[LowStockProductSumma
         LowStockProductSummary(
             id=row.id,
             name=row.name,
+            is_active=row.is_active,
             stock_quantity=row.stock_quantity,
             reserved_quantity=row.reserved_quantity,
             sold_quantity=row.sold_quantity,

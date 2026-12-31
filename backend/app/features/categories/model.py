@@ -21,8 +21,8 @@ def _generate_default_category_slug(context):
 class Category(Base):
     __tablename__ = "categories"
 
-    id = Column(Integer, primary_key=True, index=True)
-    name = Column(String(255), nullable=False, index=True)
+    id = Column(Integer, primary_key=True)
+    name = Column(String(255), nullable=False)
     slug = Column(
         String(255),
         unique=True,
@@ -42,7 +42,7 @@ class Category(Base):
     deleted_by = Column(Integer, ForeignKey("users.id"), nullable=True)
 
     created_at = Column(
-        DateTime, default=lambda: datetime.now(timezone.utc), index=True
+        DateTime, nullable=False, default=lambda: datetime.now(timezone.utc)
     )
     updated_at = Column(
         DateTime,
@@ -50,5 +50,5 @@ class Category(Base):
         onupdate=lambda: datetime.now(timezone.utc),
     )
 
-    is_deleted = Column(Boolean, default=False, index=True)
+    is_deleted = Column(Boolean, nullable=False, default=False)
     deleted_at = Column(DateTime, nullable=True)

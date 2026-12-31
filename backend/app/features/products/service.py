@@ -198,7 +198,8 @@ def _persist_product(db: Session, command: ProductCreate) -> int:
                 size=size.strip(),
                 color_name=color_name.strip(),
                 color_hex=color_hex,
-                price=cand_price if cand_price is not None else product.price,
+                # A missing override follows future product price changes.
+                price=cand_price,
                 stock_quantity=cand_stock or 0,
                 reserved_quantity=0,
                 sold_quantity=0,
@@ -262,26 +263,12 @@ def list_products(
     if filters.gender:
         query = query.filter(Product.gender.in_(filters.gender))
     if filters.brand:
-        query = query.filter(
-            or_(
-                *(
-                    Product.brand.ilike(literal_contains_pattern(b), escape="\\")
-                    for b in filters.brand
-                )
-            )
-        )
+        query = query.filter(Product.brand.in_(filters.brand))
     matching_variant = ProductVariant.is_active.is_(True)
     if filters.size:
         matching_variant &= ProductVariant.size.in_(filters.size)
     if filters.color:
-        matching_variant &= or_(
-            *(
-                ProductVariant.color_name.ilike(
-                    literal_contains_pattern(color), escape="\\"
-                )
-                for color in filters.color
-            )
-        )
+        matching_variant &= ProductVariant.color_name.in_(filters.color)
 
     variant_available = (
         ProductVariant.stock_quantity
@@ -364,8 +351,21 @@ def lookup_variants(
     variants = (
         db.query(ProductVariant)
         .options(
-            joinedload(ProductVariant.product).joinedload(Product.category),
-            joinedload(ProductVariant.product).selectinload(Product.images),
+            joinedload(ProductVariant.product)
+            .load_only(
+                Product.id,
+                Product.name,
+                Product.slug,
+                Product.price,
+                Product.currency,
+                Product.is_deleted,
+                Product.is_active,
+                Product.category_id,
+            )
+            .options(
+                joinedload(Product.category).load_only(Category.is_deleted),
+                selectinload(Product.images),
+            ),
         )
         .filter(or_(*conditions))
         .all()
@@ -539,6 +539,8 @@ def get_product_facets(db: Session, use_cache: bool = True) -> ProductFacetsResp
     )
     sizes = [r[0] for r in sizes_raw if r[0]]
 
+    # One color name can carry several codes: the one most variants use comes
+    # first, then the one entered first. Unknown codes come last.
     colors_raw = (
         db.query(ProductVariant.color_name, ProductVariant.color_hex)
         .filter(
@@ -546,18 +548,20 @@ def get_product_facets(db: Session, use_cache: bool = True) -> ProductFacetsResp
             ProductVariant.is_active.is_(True),
             ProductVariant.color_name.isnot(None),
         )
-        .distinct()
-        .order_by(ProductVariant.color_name.asc())
+        .group_by(ProductVariant.color_name, ProductVariant.color_hex)
+        .order_by(
+            ProductVariant.color_hex.is_(None),
+            func.count().desc(),
+            func.min(ProductVariant.id).asc(),
+        )
         .all()
     )
-    seen_colors: dict[str, str | None] = {}
+    # MariaDB compares color names without letter case, so do the same here.
+    colors_by_name: dict[str, FacetColor] = {}
     for name, hex_val in colors_raw:
-        if name and name not in seen_colors:
-            seen_colors[name] = hex_val
-    colors = [
-        FacetColor(name=name, hex=hex_val)
-        for name, hex_val in sorted(seen_colors.items(), key=lambda x: x[0])
-    ]
+        if name:
+            colors_by_name.setdefault(name.lower(), FacetColor(name=name, hex=hex_val))
+    colors = sorted(colors_by_name.values(), key=lambda color: color.name)
 
     price_expr = func.coalesce(ProductVariant.price, Product.price)
     price_stats = (
@@ -715,6 +719,11 @@ def _active_products_query(db: Session, is_admin: bool = False) -> Query:
             Product.variants.any(ProductVariant.is_active.is_(True)),
         )
     return query
+
+
+def is_in_store(product: Product) -> bool:
+    """Whether shoppers see this product: the rule above, for a loaded product."""
+    return bool(product.is_active) and any(v.is_active for v in product.variants)
 
 
 def _get_active_product(
