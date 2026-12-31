@@ -77,7 +77,7 @@
 .admin-dialog textarea:focus-visible,
 .admin-workspace input:focus-visible,
 .admin-workspace select:focus-visible {
-  outline: 2px solid #b89b6a;
+  outline: 2px solid var(--ring);
   outline-offset: 3px;
 }
 .admin-workspace nav[aria-label='Pagination'] {

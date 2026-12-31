@@ -1,4 +1,4 @@
-import { fireEvent,render,screen } from "@testing-library/react";
+import { fireEvent,render,screen,waitFor } from "@testing-library/react";
 import { describe,expect,it,vi } from "vitest";
 
 import { VariantMatrixGenerator } from "@/components/admin/variant-matrix-generator";
@@ -54,8 +54,11 @@ describe("VariantMatrixGenerator", () => {
     fireEvent.click(screen.getByRole("button", { name: /Generate Variant Matrix/i }));
     const payload = handleGenerate.mock.calls[0][0];
     expect(payload.colors).toEqual([]);
-    expect(payload.variants.length).toBe(payload.sizes.length);
-    expect(payload.variants.length).toBeLessThanOrEqual(200);
+    // The API rejects partial size/color matrices, even alongside explicit rows.
+    expect(payload.sizes).toEqual([]);
+    expect(payload.variants.map((row: { size: string }) => row.size)).toEqual(["XS", "S", "M", "L", "XL", "XXL"]);
+    // The name the API itself gives a variant without a colour.
+    expect(new Set(payload.variants.map((row: { color_name: string }) => row.color_name))).toEqual(new Set(["Default"]));
   });
 });
 
@@ -75,36 +78,71 @@ describe("VariantStockDialog", () => {
     is_active: true,
   };
 
-  it("renders current variant info and requires reason for adjustment", async () => {
-    const handleSubmit = vi.fn();
-    render(
-      <VariantStockDialog
-        variant={mockVariant}
-        isOpen={true}
-        onClose={vi.fn()}
-        onSubmit={handleSubmit}
-      />
-    );
+  function openDialog(onSubmit: () => void | Promise<void> = vi.fn()) {
+    render(<VariantStockDialog variant={mockVariant} isOpen onClose={vi.fn()} onSubmit={onSubmit} />);
+  }
+  const confirm = () => fireEvent.click(screen.getByRole("button", { name: /Confirm Adjustment/i }));
+  const type = (label: RegExp, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 
-    expect(screen.getByText(/Adjust Variant Stock/i)).toBeInTheDocument();
-    expect(screen.getByText(/TL-AO-DEN-M/i)).toBeInTheDocument();
+  it("shows the variant and records a delivery as units added", async () => {
+    const onSubmit = vi.fn();
+    openDialog(onSubmit);
+    expect(screen.getByText(/TL-AO-DEN-M/)).toBeInTheDocument();
+    expect(screen.getByText("10 in total, with 2 reserved and 1 already sold.")).toBeInTheDocument();
 
-    const stockInput = screen.getByLabelText(/New stock/i);
-    fireEvent.change(stockInput, { target: { value: "20" } });
+    type(/Units to add or remove/i, "10");
+    expect(screen.getByText("Available to sell afterwards: 17")).toBeInTheDocument();
+    confirm();
+    expect(onSubmit).not.toHaveBeenCalled(); // no reason yet
 
-    // Try submit without reason
-    const submitBtn = screen.getByRole("button", { name: /Confirm Adjustment/i });
-    fireEvent.click(submitBtn);
-    expect(handleSubmit).not.toHaveBeenCalled();
+    type(/Adjustment reason/i, "Nhập thêm hàng từ kho tổng");
+    confirm();
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ delta: 10, reason: "Nhập thêm hàng từ kho tổng" }));
+  });
 
-    // Enter reason and submit
-    const reasonInput = screen.getByLabelText(/Adjustment reason/i);
-    fireEvent.change(reasonInput, { target: { value: "Nhập thêm hàng từ kho tổng" } });
-    fireEvent.click(submitBtn);
+  it("records a shelf count as a count, so sold units are not subtracted again", async () => {
+    const onSubmit = vi.fn();
+    openDialog(onSubmit);
+    fireEvent.click(screen.getByRole("radio", { name: /Shelf count/i }));
+    expect(screen.getByText(/including units set aside for orders that have not been shipped/i)).toBeInTheDocument();
 
-    expect(handleSubmit).toHaveBeenCalledWith({
-      stock_quantity: 20,
-      reason: "Nhập thêm hàng từ kho tổng",
-    });
+    type(/Units counted/i, "6");
+    type(/Adjustment reason/i, "Kiểm kho");
+    confirm();
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ counted_quantity: 6, reason: "Kiểm kho" }));
+  });
+
+  it("refuses to remove units that are reserved or sold", () => {
+    const onSubmit = vi.fn();
+    openDialog(onSubmit);
+    type(/Units to add or remove/i, "-8");
+    type(/Adjustment reason/i, "Hàng hỏng");
+    confirm();
+    expect(screen.getByRole("alert")).toHaveTextContent("You can remove at most 7 units");
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it.each(["0", "1.5"])("refuses %s as a change", (value) => {
+    const onSubmit = vi.fn();
+    openDialog(onSubmit);
+    type(/Units to add or remove/i, value);
+    type(/Adjustment reason/i, "Nhập hàng");
+    fireEvent.submit(screen.getByLabelText(/Adjustment reason/i).closest("form")!);
+    expect(screen.getByRole("alert")).toHaveTextContent("whole number other than 0");
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("records a delivery once when the button is clicked twice", async () => {
+    let finish = () => {};
+    const onSubmit = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    openDialog(onSubmit);
+    type(/Units to add or remove/i, "10");
+    type(/Adjustment reason/i, "Nhập hàng");
+    confirm();
+    fireEvent.submit(screen.getByLabelText(/Adjustment reason/i).closest("form")!);
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+
+    finish();
+    await waitFor(() => expect(screen.getByRole("button", { name: /Confirm Adjustment/i })).toBeEnabled());
   });
 });

@@ -1,4 +1,4 @@
-import { Badge } from '@/components/ui/badge';
+import { StatusBadge } from '@/components/admin/status-badge';
 import { Card } from '@/components/ui/card';
 import {
 Table,
@@ -16,36 +16,6 @@ interface RecentOrdersProps {
 }
 
 export function RecentOrders({ orders }: RecentOrdersProps) {
-  const getStatusColor = (status: RecentOrderSummary['status']) => {
-    switch (status) {
-      case 'paid':
-        return 'bg-green-100 text-green-800';
-      case 'pending':
-        return 'bg-yellow-100 text-yellow-800';
-      case 'confirmed':
-        return 'bg-blue-100 text-blue-800';
-      case 'expired':
-        return 'bg-gray-100 text-gray-800';
-      case 'cancelled':
-        return 'bg-red-100 text-red-800';
-      default:
-        return 'bg-secondary text-foreground';
-    }
-  };
-
-  const getPaymentStatusColor = (status: RecentOrderSummary['payment_status']) => {
-    switch (status) {
-      case 'paid':
-        return 'bg-green-50 text-green-700 border-green-200';
-      case 'pending':
-        return 'bg-yellow-50 text-yellow-700 border-yellow-200';
-      case 'failed':
-        return 'bg-red-50 text-red-700 border-red-200';
-      default:
-        return 'bg-background text-foreground border-border';
-    }
-  };
-
   return (
     <Card>
       <div className="p-6 border-b border-border">
@@ -75,21 +45,10 @@ export function RecentOrders({ orders }: RecentOrdersProps) {
                   {formatCurrency(order.total, order.currency)}
                 </TableCell>
                 <TableCell>
-                  <Badge
-                    variant="secondary"
-                    className={`capitalize ${getStatusColor(order.status)}`}
-                  >
-                    {order.status}
-                  </Badge>
+                  <StatusBadge status={order.status} />
                 </TableCell>
                 <TableCell>
-                  <div
-                    className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border ${getPaymentStatusColor(
-                      order.payment_status
-                    )}`}
-                  >
-                    {order.payment_status}
-                  </div>
+                  <StatusBadge status={order.payment_status} />
                 </TableCell>
                 <TableCell className="text-right text-muted-foreground text-sm">
                   {displayDate(order.created_at, 'MMM dd')}

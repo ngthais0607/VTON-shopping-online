@@ -169,7 +169,22 @@ export function subscribeSession(listener: () => void): () => void {
   };
 }
 
+/** A path on this site, or null. Read as a browser reads it: tabs are dropped, "\" counts as "/", ".." is resolved. */
 export function safeReturnPath(value: string | null): string | null {
-  if (!value || !value.startsWith('/') || value.startsWith('//') || value.includes('\\')) return null;
-  return value;
+  if (!value?.startsWith('/')) return null;
+  try {
+    const { origin, pathname, search, hash } = new URL(value, window.location.origin);
+    return origin === window.location.origin && !pathname.startsWith('//') ? pathname + search + hash : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Where signing in leads: back to the page that asked for it, else to the home page of this account. */
+export function landingPath(role: string | undefined, next: string | null): string {
+  const path = safeReturnPath(next);
+  if (role !== 'admin') return path?.startsWith('/store/') ? path : '/store';
+  // The account icon is the sign-in link of the shop: an admin who uses it wants the dashboard.
+  const asked = path && !['/login', '/register', '/store/account'].includes(path.split(/[?#]/)[0]);
+  return asked ? path : '/dashboard';
 }

@@ -33,7 +33,7 @@ it('opens variant selection from a public catalog summary', () => {
     minPrice={null} setMinPrice={noop} maxPrice={null} setMaxPrice={noop}
     stockStatus={null} setStockStatus={noop} sortBy={null} setSortBy={noop} categories={[]}
   /></CartProvider>);
-  fireEvent.click(screen.getByRole('button', { name: 'Quick Buy' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Choose options for Oxford' }));
   expect(push).toHaveBeenCalledExactlyOnceWith('/store/products/ao-oxford');
   expect(screen.queryByRole('button', { name: /^Purchase/ })).not.toBeInTheDocument();
 });

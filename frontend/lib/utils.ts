@@ -16,6 +16,15 @@ export function displayDate(value: string | null | undefined, pattern = 'MMM dd,
   return Number.isNaN(date.getTime()) ? 'N/A' : format(date, pattern);
 }
 
+const VIETNAM_TIME = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Ho_Chi_Minh', dateStyle: 'short', timeStyle: 'short',
+});
+
+/** Payment times are Vietnam time, as in the order emails, wherever the browser is. */
+export function vietnamTime(value: string): string {
+  return VIETNAM_TIME.format(new Date(value)).replace(',', '');
+}
+
 export function formatCurrency(amount: number, currency = 'VND'): string {
   if (currency === 'VND') {
     return new Intl.NumberFormat('vi-VN', {

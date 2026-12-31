@@ -37,12 +37,12 @@ const APPAREL_PRESET = ["XS", "S", "M", "L", "XL", "XXL"];
 const FREESIZE_PRESET = ["ONE_SIZE"];
 
 const POPULAR_COLORS: ColorDefinition[] = [
-  { name: "Trắng", hex: "#FFFFFF" },
-  { name: "Đen", hex: "#000000" },
-  { name: "Xám", hex: "#6B7280" },
-  { name: "Xanh navy", hex: "#1E3A8A" },
-  { name: "Be", hex: "#F5F5DC" },
-  { name: "Đỏ", hex: "#DC2626" },
+  { name: "White", hex: "#FFFFFF" },
+  { name: "Black", hex: "#000000" },
+  { name: "Grey", hex: "#6B7280" },
+  { name: "Navy", hex: "#1E3A8A" },
+  { name: "Beige", hex: "#F5F5DC" },
+  { name: "Red", hex: "#DC2626" },
 ];
 
 export function VariantMatrixGenerator({
@@ -105,7 +105,7 @@ export function VariantMatrixGenerator({
       if (selectedColors.length === 0) {
         list.push({
           size,
-          color_name: "Tiêu chuẩn",
+          color_name: "Default",
           color_hex: null,
           price: priceInput > 0 ? priceInput : undefined,
           stock_quantity: defaultStock,
@@ -131,8 +131,8 @@ export function VariantMatrixGenerator({
     // only the "no colour chosen" case needs the explicit list.
     const isMatrix = selectedSizes.length > 0 && selectedColors.length > 0;
     onGenerate({
-      sizes: selectedSizes,
-      colors: selectedColors,
+      sizes: isMatrix ? selectedSizes : [],
+      colors: isMatrix ? selectedColors : [],
       variants: isMatrix ? [] : combinations,
       default_stock: defaultStock,
       default_price: priceInput > 0 ? priceInput : undefined,
@@ -185,6 +185,7 @@ export function VariantMatrixGenerator({
               <button
                 type="button"
                 onClick={() => removeSize(s)}
+                aria-label={`Remove size ${s}`}
                 className="text-primary hover:text-rose-500"
               >
                 <X className="w-3.5 h-3.5" />
@@ -196,6 +197,7 @@ export function VariantMatrixGenerator({
         {/* Custom size input */}
         <div className="flex gap-2 max-w-xs pt-1">
           <Input
+            aria-label="Another size"
             placeholder="Add another size (e.g. 3XL)..."
             value={customSizeInput}
             onChange={(e) => setCustomSizeInput(e.target.value)}
@@ -205,6 +207,7 @@ export function VariantMatrixGenerator({
           <Button
             type="button"
             onClick={() => addCustomSize()}
+            aria-label="Add size"
             size="sm"
             variant="outline"
             className="h-9 px-3 rounded-md text-xs"
@@ -227,6 +230,7 @@ export function VariantMatrixGenerator({
                 key={pc.name}
                 type="button"
                 onClick={() => togglePopularColor(pc)}
+                aria-pressed={isSelected}
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold border transition-all ${
                   isSelected
                     ? "bg-secondary border-primary text-primary shadow-none"
@@ -259,6 +263,7 @@ export function VariantMatrixGenerator({
               <button
                 type="button"
                 onClick={() => removeColor(c.name)}
+                aria-label={`Remove color ${c.name}`}
                 className="text-muted-foreground hover:text-rose-500"
               >
                 <X className="w-3.5 h-3.5" />
@@ -270,6 +275,7 @@ export function VariantMatrixGenerator({
         {/* Custom color input */}
         <div className="flex gap-2 max-w-md pt-1 items-center">
           <Input
+            aria-label="Custom color name"
             placeholder="Custom color name..."
             value={colorNameInput}
             onChange={(e) => setColorNameInput(e.target.value)}
@@ -298,10 +304,11 @@ export function VariantMatrixGenerator({
       {/* Defaults (Stock & Price) */}
       <div className="grid grid-cols-2 gap-4 pt-2 border-t border-border">
         <div>
-          <label className="text-xs font-bold text-foreground block mb-1">
+          <label htmlFor="variant-default-stock" className="text-xs font-bold text-foreground block mb-1">
             Default stock per variant
           </label>
           <Input
+            id="variant-default-stock"
             type="number"
             min={0}
             value={defaultStock}
@@ -310,10 +317,11 @@ export function VariantMatrixGenerator({
           />
         </div>
         <div>
-          <label className="text-xs font-bold text-foreground block mb-1">
+          <label htmlFor="variant-default-price" className="text-xs font-bold text-foreground block mb-1">
             Default price (leave blank to use the product price)
           </label>
           <Input
+            id="variant-default-price"
             type="number"
             min={0}
             value={priceInput || ""}

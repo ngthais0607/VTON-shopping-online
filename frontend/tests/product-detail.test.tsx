@@ -1,5 +1,5 @@
 import { fireEvent,render,screen,waitFor } from "@testing-library/react";
-import { describe,expect,it,vi } from "vitest";
+import { afterEach,describe,expect,it,vi } from "vitest";
 
 import ProductDetailPage from "@/app/store/products/[slug]/page";
 import type { Product } from "@/lib/types";
@@ -7,14 +7,13 @@ import type { Product } from "@/lib/types";
 // Mock next/navigation
 const mockBack = vi.fn();
 const mockPush = vi.fn();
+const params = vi.hoisted(() => ({ slug: "ao-so-mi-oxford-premium" }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({
     back: mockBack,
     push: mockPush,
   }),
-  useParams: () => ({
-    slug: "ao-so-mi-oxford-premium",
-  }),
+  useParams: () => params,
 }));
 
 vi.mock("@/app/store/context/CartContext", () => ({
@@ -104,30 +103,37 @@ const mockProduct: Product = {
       is_active: true,
     },
   ],
-  review_summary: {
-    average_rating: 4.8,
-    total_reviews: 12,
-    fit_breakdown: {
-      small: 10,
-      true_to_size: 80,
-      large: 10,
-      total_feedback: 10,
-    },
-    reviews: [],
-  },
 };
 
 vi.mock("@/lib/api", () => ({
   apiGet: vi.fn(async (url: string) => {
-    if (url.includes("/reviews")) {
-      return mockProduct.review_summary;
+    if (url === "/products/by-slug/101") {
+      throw Object.assign(new Error("Product not found"), { status: 404 });
     }
-    return mockProduct;
+    if (url === "/products/101") return { ...mockProduct, variants: undefined };
+    if (url.includes("/reviews")) {
+      const fit_feedback = { small: 10, true_to_size: 80, large: 10, total_responses: 10 };
+      const summary = { average_rating: 4.8, total_reviews: 12, fit_feedback };
+      return { items: [], total: 12, offset: 0, limit: 10, summary, ...summary, reviews: [] };
+    }
+    if (url.startsWith("/vton/")) return { eligible: false };
+    if (url.startsWith("/products?")) return { items: [], total: 0, limit: 5, offset: 0 };
+    if (url === "/products/by-slug/ao-so-mi-oxford-premium") return mockProduct;
+    throw new Error("Unexpected request " + url);
   }),
   apiPost: vi.fn(),
 }));
 
 describe("ProductDetailPage", () => {
+  afterEach(() => { params.slug = "ao-so-mi-oxford-premium"; });
+
+  it("resolves a numeric product link to a detail with purchasable variants", async () => {
+    params.slug = "101";
+    render(<ProductDetailPage />);
+    expect(await screen.findByRole("button", { name: /size s/i })).toHaveAttribute("data-stock", "in_stock");
+    expect(screen.getByRole("button", { name: /add to bag/i })).toBeEnabled();
+  });
+
   it("renders product title, brand, material and specifications", async () => {
     render(<ProductDetailPage />);
 
@@ -190,6 +196,7 @@ describe("ProductDetailPage", () => {
 
     await waitFor(() => {
       expect(screen.getByText(/80%/)).toBeInTheDocument();
+      expect(screen.getByText(/10 buyers/)).toBeInTheDocument();
       expect(screen.getByText(/True to size/i)).toBeInTheDocument();
     });
   });

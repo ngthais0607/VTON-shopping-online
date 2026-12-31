@@ -3,7 +3,7 @@ import axios,{ AxiosError,AxiosResponse } from 'axios';
 import { SWRConfig } from 'swr';
 import { expect,it,vi } from 'vitest';
 const {replace}=vi.hoisted(()=>({replace:vi.fn()}));
-vi.mock('next/navigation',()=>({usePathname:()=>'/dashboard',useRouter:()=>({replace})}));
+vi.mock('next/navigation',()=>({usePathname:()=>'/dashboard',useSelectedLayoutSegment:()=>null,useRouter:()=>({replace})}));
 vi.mock('@/components/sidebar',()=>({Sidebar:()=>null}));
 it('retains logout failure after the protected header unmounts',async()=>{
   const original=axios.defaults.adapter;let rejectLogout!:()=>void;

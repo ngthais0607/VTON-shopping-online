@@ -171,11 +171,13 @@ export function AdminProductImages({ productId, productSlug, images = [], onImag
         currentImageUrl={cover?.url}
         onFilesPicked={productId ? undefined : files => onStagedFilesChange?.([...stagedFiles, ...files])}
         onBusyChange={busy => { setUploading(busy); onBusyChange?.(busy); }}
-        onImageUploaded={image => {
-          const others = images.filter(previous => previous.id !== image.id);
-          onImagesChange(image.is_primary
-            ? [image, ...others.map(previous => ({ ...previous, is_primary: false }))]
-            : [...others, image]);
+        onImagesUploaded={uploaded => {
+          const ids = new Set(uploaded.map(image => image.id));
+          const previous = images.filter(image => !ids.has(image.id));
+          const primary = uploaded.find(image => image.is_primary);
+          onImagesChange(primary
+            ? [primary, ...previous.map(image => ({ ...image, is_primary: false })), ...uploaded.filter(image => image !== primary)]
+            : [...previous, ...uploaded]);
         }}
         onUploadSuccess={onUploadSuccess}
       />

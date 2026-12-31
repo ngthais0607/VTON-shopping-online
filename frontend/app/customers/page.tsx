@@ -7,6 +7,8 @@ import { apiDelete,apiGet } from "@/lib/api";
 import { Order,Page,User } from "@/lib/types";
 import { useEffect,useState } from "react";
 
+import { ErrorNotice } from "@/components/admin/error-notice";
+import { StatusBadge } from "@/components/admin/status-badge";
 import { Header } from "@/components/header";
 import { Avatar,AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
@@ -22,10 +24,15 @@ TableRow,
 } from "@/components/ui/table";
 import { Calendar,Mail,Search,ShieldAlert,ShoppingBag,UserCheck,Users } from "lucide-react";
 
+/** Both name fields are optional. */
+const fullName = (user: User) => [user.first_name, user.last_name].filter(Boolean).join(" ") || user.username;
+
 export default function CustomersPage() {
   const [page, setPage] = useState(1);
   const [searchQuery, setSearchQuery] = useState("");
   const {users, total, isLoading: loading, error, mutate: loadUsers} = useUsers({page, search:searchQuery});
+  // Nothing was received: the page must not claim there are zero customers.
+  const failed = !!error && !loading && users.length === 0;
   const [ordersError, setOrdersError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -97,12 +104,7 @@ export default function CustomersPage() {
       <Header title="Customers" subtitle="Manage and monitor your registered customer base" />
 
       <main className="flex-1 p-4 sm:p-6 lg:p-8 space-y-6 max-w-7xl mx-auto w-full">
-        {error && (
-          <p role="alert" className="flex items-center justify-between rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm font-medium text-red-700">
-            {error.message}
-            <Button variant="outline" size="sm" onClick={() => loadUsers()}>Retry</Button>
-          </p>
-        )}
+        {error && <ErrorNotice message={error.message} onRetry={() => loadUsers()} />}
         {notice && (
           <p role="status" className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm font-medium text-emerald-700">{notice}</p>
         )}
@@ -127,13 +129,13 @@ export default function CustomersPage() {
               </div>
               <div>
                 <p className="text-[10px] text-muted-foreground font-bold uppercase tracking-wider">Total Customers</p>
-                <p className="text-base font-bold text-foreground">{total}</p>
+                <p className="text-base font-bold text-foreground">{loading || failed ? "—" : total}</p>
               </div>
             </div>
           </div>
         </div>
 
-        {loading ? (
+        {failed ? null : loading ? (
           <Card className="p-12 text-center text-muted-foreground border border-border shadow-none bg-white">
             <span className="flex flex-col items-center justify-center gap-3">
               <span className="h-6 w-6 animate-spin rounded-full border-2 border-border border-t-primary" />
@@ -165,7 +167,7 @@ export default function CustomersPage() {
                           </Avatar>
                           <div>
                             <div className="text-sm font-semibold text-foreground group-hover:text-primary transition-colors">
-                              {user.first_name} {user.last_name}
+                              {fullName(user)}
                             </div>
                             <span className={`inline-flex items-center mt-0.5 px-2 py-0.5 rounded-full text-[10px] font-medium border ${user.role === "admin" ? "bg-amber-50 text-amber-700 border-amber-100" : "bg-secondary text-muted-foreground border-border"}`}>
                               {user.role === "admin" ? "Admin" : "Customer"}
@@ -234,7 +236,7 @@ export default function CustomersPage() {
           <div className="h-20 bg-gradient-to-r from-indigo-500 to-purple-600 w-full" />
 
           {selectedUser && (
-            <div className="px-6 pb-6 pt-0 relative space-y-6">
+            <div className="px-6 pb-6 pt-0 relative space-y-6 [overflow-wrap:anywhere]">
               <div className="flex items-end gap-4 -mt-8 mb-4">
                 <Avatar className="h-20 w-20 ring-4 ring-white shadow-none">
                   <AvatarFallback className={`bg-gradient-to-tr font-bold text-lg tracking-wider ${getGradientClass(selectedUser.username)}`}>
@@ -242,10 +244,10 @@ export default function CustomersPage() {
                   </AvatarFallback>
                 </Avatar>
                 <div className="pb-1">
-                  <h3 className="text-lg font-bold text-foreground leading-tight">
-                    {selectedUser.first_name} {selectedUser.last_name}
-                  </h3>
-                  <p className="text-xs text-muted-foreground font-medium">@{selectedUser.username}</p>
+                  <DialogTitle className="text-lg font-bold text-foreground leading-tight">
+                    {fullName(selectedUser)}
+                  </DialogTitle>
+                  <DialogDescription className="text-xs text-muted-foreground font-medium">@{selectedUser.username}</DialogDescription>
                 </div>
               </div>
 
@@ -283,18 +285,18 @@ export default function CustomersPage() {
 
       {/* 2. DIALOG VIEW ORDERS */}
       <Dialog open={ordersOpen} onOpenChange={setOrdersOpen}>
-        <DialogContent className="admin-dialog max-w-2xl bg-white border border-border rounded shadow-none overflow-hidden p-6">
+        <DialogContent className="admin-dialog sm:max-w-2xl bg-white border border-border rounded shadow-none overflow-hidden p-6">
           <DialogHeader className="border-b border-border pb-4">
             <DialogTitle className="text-lg font-bold text-foreground flex items-center gap-2">
               <ShoppingBag className="w-5 h-5 text-primary" />
               Customer Orders History
             </DialogTitle>
             <DialogDescription className="text-muted-foreground text-xs">
-              List of all orders placed by <span className="font-semibold text-foreground">{selectedUser?.first_name} {selectedUser?.last_name}</span>
+              List of all orders placed by <span className="font-semibold text-foreground">{selectedUser && fullName(selectedUser)}</span>
             </DialogDescription>
           </DialogHeader>
 
-          {ordersError ? <p role="alert">{ordersError}</p> : loadingOrders ? (
+          {ordersError ? <ErrorNotice message={ordersError} onRetry={() => selectedUser && void handleViewOrders(selectedUser)} /> : loadingOrders ? (
             <div className="py-12 text-center text-muted-foreground">
               <span className="flex flex-col items-center justify-center gap-2">
                 <span className="h-6 w-6 animate-spin rounded-full border-2 border-border border-t-primary" />
@@ -302,8 +304,9 @@ export default function CustomersPage() {
               </span>
             </div>
           ) : (
-            <div className="space-y-6 mt-4">
-              <div className="max-h-[300px] overflow-y-auto rounded-md border border-border">
+            <div className="min-w-0 space-y-6 mt-4">
+              {/* One box scrolls both ways, so the sideways scrollbar is always in reach, and the keyboard can scroll it. */}
+              <div role="region" aria-label="Order history" tabIndex={0} className="max-h-[300px] overflow-auto rounded-md border border-border [&>[data-slot=table-container]]:overflow-visible">
                 <Table>
                   <TableHeader>
                     <TableRow className="border-border bg-background/70 hover:bg-background/70">
@@ -319,18 +322,11 @@ export default function CustomersPage() {
                     {userOrders.map((order) => (
                       <TableRow key={order.id} className="border-border hover:bg-background/30 text-sm">
                         <TableCell className="font-bold text-foreground py-3 pl-4">#{order.id}</TableCell>
-                        <TableCell className="font-medium text-foreground">{order.product_name}</TableCell>
+                        <TableCell className="min-w-[10rem] whitespace-normal font-medium text-foreground">{order.product_name}</TableCell>
                         <TableCell className="text-muted-foreground font-semibold">{order.quantity}</TableCell>
                         <TableCell className="font-bold text-foreground">{formatCurrency(order.total, order.currency)}</TableCell>
                         <TableCell>
-                          <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold capitalize border ${order.status === 'paid'
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-100'
-                              : order.status === 'pending'
-                                ? 'bg-amber-50 text-amber-700 border-amber-100'
-                                : 'bg-rose-50 text-rose-700 border-rose-100'
-                            }`}>
-                            {order.status}
-                          </span>
+                          <StatusBadge status={order.status} />
                         </TableCell>
                         <TableCell className="text-right text-muted-foreground text-xs font-semibold pr-4">
                           {displayDate(order.created_at, "yyyy-MM-dd")}

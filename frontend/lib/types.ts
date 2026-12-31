@@ -161,6 +161,8 @@ export interface Order {
   status: OrderStatus;
   payment_method: OrderPaymentMethod;
   payment_status: string;
+  /** What the bank transfer must say. Null for COD. */
+  payment_memo?: string | null;
   customer_name: string;
   customer_phone: string;
   shipping_address: string;
@@ -201,7 +203,7 @@ export interface FitFeedbackSummary {
   small: number;
   true_to_size: number;
   large: number;
-  total_feedback: number;
+  total_responses: number;
 }
 
 export interface ReviewResponse {
@@ -245,7 +247,12 @@ export interface CartItemV2 {
 }
 
 export interface CheckoutCommand {
-  items: { variant_id: number; quantity: number }[];
+  items: {
+    variant_id: number;
+    quantity: number;
+    expected_unit_price?: number;
+    expected_currency?: string;
+  }[];
   customer_name: string;
   customer_phone: string;
   shipping_address: string;
@@ -333,6 +340,7 @@ export type RecentOrderSummary = Pick<
 export interface LowStockProductSummary {
   id: number;
   name: string;
+  is_active: boolean;
   stock_quantity: number;
   reserved_quantity: number;
   sold_quantity: number;
@@ -389,6 +397,8 @@ export interface VtonQuota {
   used: number;
   remaining: number;
   retention_hours: number;
+  processor: string;
+  processor_key: string;
 }
 
 export interface VtonTask {

@@ -26,8 +26,9 @@ import { getAvailableStock } from "@/lib/inventory";
 
 import { SizeChartModal } from "@/components/store/size-chart-modal";
 import { TryOnModal } from "@/components/store/try-on-modal";
+import { usePageTitle } from "@/hooks/use-page-title";
 import { useVariantSelection } from "@/hooks/use-variant-selection";
-import { apiGet, apiPost } from "@/lib/api";
+import { apiGet, apiPost, type ApiError } from "@/lib/api";
 import { SalePrice } from "@/components/store/sale-price";
 import { DEFAULT_PRODUCT_PLACEHOLDER, getProductImageUrl } from "@/lib/placeholder-images";
 import type { FitFeedbackType, Product, ReviewSummary, Page, VtonEligibility } from "@/lib/types";
@@ -40,6 +41,7 @@ export default function ProductDetailPage() {
   const { addToCart } = useCart();
 
   const [product, setProduct] = useState<Product | null>(null);
+  usePageTitle(product?.name);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -69,9 +71,12 @@ export default function ProductDetailPage() {
       let data: Product;
       try {
         data = await apiGet<Product>(`/products/by-slug/${slug}`);
-      } catch {
-        // Fallback to ID lookup if slug is integer
-        data = await apiGet<Product>(`/products/${slug}`);
+      } catch (err) {
+        if (!/^\d+$/.test(slug) || (err as ApiError)?.status !== 404) throw err;
+        // Legacy cart links use an ID. Only the slug endpoint includes variants.
+        const summary = await apiGet<Product>(`/products/${slug}`);
+        if (!summary.slug || summary.slug === slug) throw err;
+        data = await apiGet<Product>(`/products/by-slug/${summary.slug}`);
       }
       setProduct(data);
       if (data.review_summary) {
@@ -173,8 +178,7 @@ export default function ProductDetailPage() {
       toast.error("This variant is currently out of stock.");
       return;
     }
-    addToCart(product, quantity, selectedVariant?.id);
-    toast.success("Added to your bag.");
+    addToCart(product, quantity, selectedVariant?.id); // The bag opens and shows the item.
   };
 
   const handleBuyNow = () => {
@@ -183,7 +187,7 @@ export default function ProductDetailPage() {
       toast.error("This variant is currently out of stock.");
       return;
     }
-    addToCart(product, quantity, selectedVariant?.id);
+    addToCart(product, quantity, selectedVariant?.id, { openBag: false });
     router.push("/store/checkout");
   };
 
@@ -520,12 +524,12 @@ export default function ProductDetailPage() {
             </div>
 
             {/* Fit Feedback Breakdown Widget */}
-            {fitBreakdown && fitBreakdown.total_feedback > 0 && (
+            {fitBreakdown && fitBreakdown.total_responses > 0 && (
               <div className="p-4 bg-secondary rounded-none border border-border mt-2">
                 <h4 className="text-xs font-bold text-foreground uppercase tracking-wider mb-2 flex items-center gap-1.5">
                   <span>Fit feedback</span>
                   <span className="text-[10px] text-muted-foreground font-normal">
-                    ({fitBreakdown.total_feedback} buyers)
+                    ({fitBreakdown.total_responses} {fitBreakdown.total_responses === 1 ? "buyer" : "buyers"})
                   </span>
                 </h4>
                 <div className="space-y-2 text-xs">
@@ -653,7 +657,8 @@ export default function ProductDetailPage() {
 
               {/* Submit Review */}
               <div className="lg:col-span-5 bg-secondary/40 p-6 rounded-none border border-border">
-                <h4 className="font-bold text-foreground mb-4 text-base">Write your review</h4>
+                <h4 className="font-bold text-foreground text-base">Write your review</h4>
+                <p className="mb-4 mt-1 text-xs leading-5 text-muted-foreground">Only customers who have bought this product can post a review.</p>
                 <form onSubmit={handleReviewSubmit} className="space-y-4 text-xs">
                   <div>
                     <label className="block font-bold text-foreground mb-1.5">Star rating</label>

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { MEASUREMENT_RANGES, parseMeasurementInput, validateField, validateMeasurements } from "@/lib/demo-upper/measurementValidation";
 
 describe("measurement validation", () => {
-  it("T06: NaN, -1, 9999 và rỗng đều được xử lý, giá trị dựng hình luôn hữu hạn trong khoảng", () => {
+  it("T06: NaN, -1, 9999 and empty are handled, and the value used to build the shape is always finite and in range", () => {
     const cases: unknown[] = [Number.NaN, -1, 9999, "", "   ", undefined, "abc", "12cm"];
     for (const raw of cases) {
       const r = validateField("chestCm", raw);
@@ -18,12 +18,12 @@ describe("measurement validation", () => {
     expect(validateField("chestCm", 9999).value).toBe(120);
   });
 
-  it("chấp nhận dấu phẩy thập phân và chuỗi số", () => {
+  it("accepts a decimal comma and numeric strings", () => {
     expect(parseMeasurementInput("92,5")).toBe(92.5);
     expect(validateField("heightCm", "172").status).toBe("ok");
   });
 
-  it("trường thiếu dùng giá trị hợp lệ trước đó và đánh dấu chưa đủ", () => {
+  it("a missing field keeps the last valid value and marks the set incomplete", () => {
     const r = validateMeasurements({ heightCm: "170", chestCm: "", waistCm: 80, shoulderCm: 44 }, { chestCm: 100 });
     expect(r.complete).toBe(false);
     expect(r.values.chestCm).toBe(100);

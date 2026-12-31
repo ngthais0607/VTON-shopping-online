@@ -9,11 +9,11 @@ export function useSession() {
   const token = useSyncExternalStore(subscribeSession, getAccessToken, () => null);
   const generation = useSyncExternalStore(subscribeSession, getSessionGeneration, () => 0);
   const { mutate } = useSWRConfig();
-  const { data, error, isLoading } = useSWR<User, Error>(token ? ['/users/me', generation] : null,
+  const { data, error, isLoading, mutate: updateUser } = useSWR<User, Error>(token ? ['/users/me', generation] : null,
     () => apiGet<User>('/users/me'), { shouldRetryOnError: false });
   const logout = async () => {
     try { await logoutSession(); }
     finally { await mutate(() => true, undefined, { revalidate: false }); }
   };
-  return { user: token ? data ?? null : null, error, isLoading, logout };
+  return { user: token ? data ?? null : null, error, isLoading, logout, updateUser };
 }

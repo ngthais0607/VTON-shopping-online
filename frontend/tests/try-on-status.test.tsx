@@ -16,6 +16,15 @@ it('tells the admin the garment image is missing', async () => {
   expect(await screen.findByText(/no usable photo yet/)).toBeInTheDocument();
   expect(get).toHaveBeenCalledWith('/vton/products/7/eligibility');
 });
+it.each([
+  ['product_hidden', /once the product is Active and has at least one active variant/],
+  ['vton_disabled', /turned off on the server/],
+])('explains the reason %s', async (reason, text) => {
+  get.mockResolvedValue({ eligible: false, reason });
+  render(<TryOnStatus productId={7} />);
+  expect(await screen.findByText(text)).toBeInTheDocument();
+  expect(screen.queryByText(/Try-on is live/)).not.toBeInTheDocument();
+});
 it('confirms when try-on is live', async () => {
   get.mockResolvedValue({ eligible: true, reason: null });
   render(<TryOnStatus productId={7} />);

@@ -24,7 +24,9 @@ function toApiError(error: unknown): ApiError {
     const detail = data?.detail;
     const message = data?.message || (typeof detail === 'string' ? detail : Array.isArray(detail)
         ? detail.map((issue: { loc?: (string | number)[]; msg?: string }) => `${issue.loc?.slice(1).join('.') || 'Input'}: ${issue.msg || 'Invalid value'}`).join('; ')
-        : error.response ? `API Error: ${error.response.status}` : 'Unable to reach the server. Please try again.');
+        : !error.response ? 'Unable to reach the server. Please try again.'
+        : error.response.status === 429 ? 'Too many requests. Please wait a minute and try again.'
+        : `API Error: ${error.response.status}`);
     return new ApiError(message, error.response?.status, data?.code, data?.details ?? detail);
 }
 
@@ -64,11 +66,14 @@ export async function refreshSession(): Promise<string> {
     return refreshWork.promise;
 }
 
+/** Restores the session from its cookie. Null means signed out; a failure that says nothing about the session is thrown. */
 export async function silentRefresh(): Promise<string | null> {
     try {
         return await refreshSession();
-    } catch {
-        return null;
+    } catch (failure) {
+        const error = toApiError(failure);
+        if (error.status === 401) return null;
+        throw error;
     }
 }
 
@@ -129,8 +134,8 @@ export async function apiDelete<T>(path: string): Promise<T> {
     return apiClient.delete<T, T>(path);
 }
 
-export async function apiPost<T, B = unknown>(path: string, body: B): Promise<T> {
-    return apiClient.post<T, T, B>(path, body);
+export async function apiPost<T, B = unknown>(path: string, body: B, headers?: Record<string, string>): Promise<T> {
+    return apiClient.post<T, T, B>(path, body, { headers });
 }
 
 export async function apiPut<T, B = unknown>(path: string, body: B): Promise<T> {

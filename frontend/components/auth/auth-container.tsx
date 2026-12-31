@@ -6,14 +6,14 @@ import { useRouter } from "next/navigation";
 
 
 import { loginSchema, registerSchema } from "@/lib/validations/auth";
-import { safeReturnPath } from '@/lib/session';
+import { landingPath, safeReturnPath } from '@/lib/session';
 import { apiPost, apiGet, loginSession } from "@/lib/api";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Eye, EyeOff, AlertCircle, ArrowRight } from "lucide-react";
 import Link from "next/link";
 import Image from "next/image";
-import { Toaster, toast } from "sonner";
+import { toast } from "sonner";
 
 interface AuthContainerProps {
     defaultTab: "signin" | "signup";
@@ -74,44 +74,39 @@ export function AuthContainer({ defaultTab }: AuthContainerProps) {
             }
         }
 
-        const validation = activeTab === "signin" ? loginSchema.safeParse(formData) : registerSchema.safeParse({ ...formData, username: formData.email.split('@')[0] });
+        const validation = activeTab === "signin" ? loginSchema.safeParse(formData) : registerSchema.safeParse(formData);
         if (!validation.success) { setError(validation.error.issues[0]?.message || 'Invalid input'); return; }
         submitting.current = true;
         setLoading(true);
 
         try {
             if (activeTab === "signin") {
-                // Login action
+                // Read this first: the layout leaves the page as soon as it knows who signed in, and the address changes.
+                const next = new URLSearchParams(window.location.search).get("next");
                 await loginSession(formData.email, formData.password);
 
                 try {
                     const me = await apiGet<{ role?: string }>("/users/me");
                     if (me && me.role === "admin") {
-                        toast.success("Welcome Admin!", {
-                            description: "Redirecting to admin dashboard...",
-                        });
-                        router.push("/dashboard");
+                        toast.success("Welcome Admin!");
+                        router.push(landingPath(me.role, next));
                         return;
                     }
                 } catch (err) {
                     console.error("Failed to check user role", err);
                 }
 
-                toast.success("Welcome to TrueLook!", {
-                    description: "Redirecting to homepage...",
-                });
+                toast.success("Welcome to TrueLook!");
 
-                router.push(safeReturnPath(new URLSearchParams(window.location.search).get("next")) || "/store");
+                router.push(landingPath("customer", next));
             } else {
                 // Register action
                 const parts = formData.fullName.trim().split(/\s+/);
                 const firstName = parts[0] || "";
                 const lastName = parts.slice(1).join(" ") || "";
-                // Generate a username from email prefix
-                const username = formData.email.split("@")[0] || formData.fullName.toLowerCase().replace(/[^a-z0-9]/g, "");
 
+                // The server makes the username: only it knows which ones are taken.
                 await apiPost("/users/register", {
-                    username,
                     email: formData.email,
                     password: formData.password,
                     first_name: firstName || null,
@@ -145,8 +140,7 @@ export function AuthContainer({ defaultTab }: AuthContainerProps) {
     const isSignup = activeTab === "signup";
     const inputClass = "h-11 rounded-md";
 
-    return <>
-      <Toaster position="top-right" richColors closeButton />
+    return (
       <div className="grid w-full max-w-[496px] overflow-hidden rounded border border-border bg-card lg:min-h-[800px] lg:max-w-[1120px] lg:grid-cols-[0.95fr_1.05fr]">
       <aside className="relative isolate hidden min-w-0 flex-col justify-between overflow-hidden bg-secondary p-10 text-white lg:flex xl:p-12">
         <Image src="/images/luxury-campaign.webp" alt="Elegant style in natural light" fill priority sizes="(min-width: 1280px) 532px, 45vw" className="-z-20 object-cover object-[76%_center]" />
@@ -191,7 +185,7 @@ export function AuthContainer({ defaultTab }: AuthContainerProps) {
         </div>
       </section>
       </div>
-    </>;
+    );
 }
 
 /** Height-animated container: collapsed content is inert, so it cannot be tabbed to or announced. */

@@ -12,6 +12,13 @@ vi.mock('../app/store/components/HeroSection', () => ({HeroSection: () => null})
 vi.mock('../app/store/components/LuxurySections', () => ({CategoryStories:()=>null,EditorialStory:()=>null,ProductRail:()=>null,BrandValues:()=>null,Newsletter:()=>null}));
 vi.mock('../app/store/components/FeaturedProducts', () => ({FeaturedProducts: (props: any) => <><button onClick={() => props.setSortBy('latest')}>Newest</button><button onClick={() => props.setSearchQuery('')}>Clear search</button><button onClick={() => props.setCurrentPage(2)}>Page two</button><button onClick={props.onResetFilters}>Clear filters</button></>}));
 beforeEach(() => {state.query='';state.replace.mockClear();state.products.mockReset().mockReturnValue({products:[],total:0,isLoading:false});});
+it('only requests the bestseller rail on the home page', () => {
+  const view = render(<Storefront listing />);
+  expect(state.products).toHaveBeenCalledTimes(1);
+  expect(state.products).toHaveBeenCalledWith(expect.objectContaining({ pageSize: 12 }));
+  view.rerender(<Storefront />);
+  expect(state.products).toHaveBeenCalledWith(expect.objectContaining({ pageSize: 8, sort_by: 'sold_desc' }));
+});
 it('asks the API for sale items only when on_sale=true is in the URL', () => {
   state.query='on_sale=true';
   render(<Storefront listing />);

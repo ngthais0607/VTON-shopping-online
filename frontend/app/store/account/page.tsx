@@ -1,65 +1,39 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
-import { apiGet, apiPatch } from "@/lib/api";
+import { apiPatch } from "@/lib/api";
+import { useSession } from "@/hooks/use-session";
+import { useUserOrders } from "@/hooks/use-orders";
 import { User, Package, Heart, CheckCircle2, ArrowRight, Save, AlertCircle, RefreshCw } from "lucide-react";
 import { Header } from "../components/Header";
 import { Footer } from "../components/Footer";
 import { displayDate, formatCurrency } from "@/lib/utils";
 import { getOrderStatusPresentation } from "@/lib/order-status";
-import type { User as UserProfile, Order as OrderItem, Page } from "@/lib/types";
+import type { User as UserProfile } from "@/lib/types";
 
 type SavedItem = { id?: number; slug?: string; name?: string; title?: string; price?: number; currency?: string };
 
 export default function CustomerAccountPage() {
+  const session = useSession();
+  return <AccountDetails key={session.user?.id ?? "guest"} session={session} />;
+}
+
+function AccountDetails({ session }: { session: ReturnType<typeof useSession> }) {
+  const { user: profile, isLoading: loading, updateUser } = session;
+  const { orders, total, isLoading: ordersLoading, error: ordersError } = useUserOrders(profile?.id);
   const [activeTab, setActiveTab] = useState<"profile" | "orders" | "wishlist">("profile");
-  const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [saveSuccess, setSaveSuccess] = useState<string | null>(null);
-  const [firstName, setFirstName] = useState("");
-  const [lastName, setLastName] = useState("");
-  const [username, setUsername] = useState("");
-  const [email, setEmail] = useState("");
+  const [firstName, setFirstName] = useState(profile?.first_name ?? "");
+  const [lastName, setLastName] = useState(profile?.last_name ?? "");
+  const [username, setUsername] = useState(profile?.username ?? "");
+  const [email, setEmail] = useState(profile?.email ?? "");
   const [updating, setUpdating] = useState(false);
-  const [orders, setOrders] = useState<OrderItem[]>([]);
-  const [ordersLoading, setOrdersLoading] = useState(false);
   const [wishlist, setWishlist] = useState<SavedItem[]>([]);
-
-  const fetchUserOrders = useCallback(async (userId: number) => {
-    setOrdersLoading(true);
-    try {
-      const data = await apiGet<Page<OrderItem> | OrderItem[]>("/orders/user/" + userId);
-      setOrders(Array.isArray(data) ? data : (data?.items ?? []));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to load your orders");
-    } finally {
-      setOrdersLoading(false);
-    }
-  }, []);
-
-  const fetchProfile = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await apiGet<UserProfile>("/users/me");
-      setProfile(data);
-      setFirstName(data.first_name || "");
-      setLastName(data.last_name || "");
-      setUsername(data.username || "");
-      setEmail(data.email || "");
-      void fetchUserOrders(data.id);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load user profile. Please log in.");
-    } finally {
-      setLoading(false);
-    }
-  }, [fetchUserOrders]);
 
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get('tab') === 'wishlist') setActiveTab('wishlist');
-    void fetchProfile();
     try {
       const stored = localStorage.getItem("truelook_wishlist") || localStorage.getItem("luxestore_wishlist");
       const saved: unknown = stored ? JSON.parse(stored) : [];
@@ -67,7 +41,7 @@ export default function CustomerAccountPage() {
     } catch {
       setWishlist([]);
     }
-  }, [fetchProfile]);
+  }, []);
 
   const handleUpdateProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -76,7 +50,7 @@ export default function CustomerAccountPage() {
     setError(null);
     try {
       const updated = await apiPatch<UserProfile>("/users/me", { username, email, first_name: firstName, last_name: lastName });
-      setProfile(updated);
+      await updateUser(current => current?.id === updated.id ? updated : current, { revalidate: false });
       setSaveSuccess("Your account details have been updated.");
       setTimeout(() => setSaveSuccess(null), 4000);
     } catch (err) {
@@ -88,7 +62,7 @@ export default function CustomerAccountPage() {
 
   const tabs = [
     { id: "profile" as const, label: "Profile", detail: "Profile Details", icon: User },
-    { id: "orders" as const, label: "Orders", detail: "Order History", icon: Package, count: orders.length },
+    { id: "orders" as const, label: "Orders", detail: "Order History", icon: Package, count: total },
     { id: "wishlist" as const, label: "Saved items", detail: "Saved on this browser", icon: Heart, count: wishlist.length },
   ];
   const inputClass = "min-h-12 w-full border border-[#E8E3DB] bg-[#FAF8F5]/50 px-4 py-3 text-sm outline-none focus:border-[#1C1C1C] focus:ring-2 focus:ring-[#1C1C1C]/15";
@@ -112,7 +86,7 @@ export default function CustomerAccountPage() {
           <div className="mx-auto max-w-lg border border-[#E8E3DB] bg-white p-8 text-center sm:p-12">
             <AlertCircle className="mx-auto mb-5 h-8 w-8 text-[#1C1C1C]" />
             <h2 className="text-2xl font-medium tracking-tight" style={{ fontFamily: "var(--font-display)" }}>Sign in to continue</h2>
-            <p role="alert" className="mt-3 text-sm leading-6 text-[#6B6761]">{error}</p>
+            {session.error && <p role="alert" className="mt-3 text-sm leading-6 text-[#6B6761]">{session.error.message}</p>}
             <Link href="/login?next=/store/account" className="mt-6 inline-flex min-h-12 items-center justify-center bg-[#1C1C1C] px-6 text-sm font-medium text-white hover:bg-[#1C1C1C]">Sign In to Your Account</Link>
           </div>
         ) : (
@@ -143,7 +117,7 @@ export default function CustomerAccountPage() {
               </section>}
               {activeTab === "orders" && <section className="border border-[#E8E3DB] bg-white p-6 sm:p-9">
                 <div className="mb-7 border-b border-[#E8E3DB] pb-6"><p className="mb-2 text-[10px] uppercase tracking-[0.18em] text-[#1C1C1C]">02 / Orders</p><h2 className="text-2xl font-medium tracking-tight sm:text-3xl" style={{ fontFamily: "var(--font-display)" }}>Order history</h2><p className="mt-2 text-sm leading-6 text-[#6B6761]">View your orders and their current status.</p></div>
-                {ordersLoading ? <p role="status" className="py-12 text-center text-sm text-[#6B6761]">Loading your orders...</p> : orders.length === 0 ? <EmptyState icon="orders" title="You have no orders yet" description="Explore the collection and find your next favorite." /> : <div className="divide-y divide-[#E8E3DB]">{orders.map(order => <article key={order.id} className="flex flex-col justify-between gap-5 py-6 first:pt-0 last:pb-0 sm:flex-row sm:items-center">
+                {ordersError ? <p role="alert">Unable to load your orders. <Link href="/store/orders" className="underline">View My Orders</Link></p> : ordersLoading ? <p role="status" className="py-12 text-center text-sm text-[#6B6761]">Loading your orders...</p> : orders.length === 0 ? <EmptyState icon="orders" title="You have no orders yet" description="Explore the collection and find your next favorite." /> : <div className="divide-y divide-[#E8E3DB]">{orders.map(order => <article key={order.id} className="flex flex-col justify-between gap-5 py-6 first:pt-0 last:pb-0 sm:flex-row sm:items-center">
                   <div className="min-w-0 space-y-2">
                     <p className="break-all font-mono text-[11px] text-[#1C1C1C]">#{order.public_code || order.id}</p>
                     <h3 className="text-base font-medium leading-6">{order.product_name || order.items?.[0]?.product_name || "Order"}</h3>

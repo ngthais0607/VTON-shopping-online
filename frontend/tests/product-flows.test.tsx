@@ -41,7 +41,9 @@ it('clears the pending file when its preview is removed',async()=>{
   const {container}=render(<ImageUploader onUploadSuccess={()=>{}} onFileSelected={selected}/>);
   fireEvent.change(container.querySelector('input[type=file]')!,{target:{files:[new File(['a'],'a.png',{type:'image/png'})]}});
   await waitFor(()=>expect(screen.getByAltText('Product Preview')).toBeInTheDocument());
-  fireEvent.click(container.querySelector('button.bg-rose-500')!);
+  const removePreview = screen.getByRole('button', { name: 'Remove selected image' });
+  await waitFor(() => expect(removePreview).toBeEnabled());
+  fireEvent.click(removePreview);
   expect(selected).toHaveBeenLastCalledWith(null);
 });
 it('clears the pending file after a persisted replacement succeeds',async()=>{
@@ -162,6 +164,46 @@ it('does not claim a summary without variant details has no variants', () => {
   render(<ProductsPage />);
   expect(screen.queryByText('Hidden from the store until variants are added')).not.toBeInTheDocument();
 });
+
+it('updates the open product and the next adjustment after saving stock', async () => {
+  const product = { ...existingProduct, slug: 'existing' };
+  productState.products = [product];
+  productState.total = 1;
+  const variant = { id: 101, product_id: 7, sku: 'P-7', size: 'M', color_name: 'Black', is_active: true,
+    stock_quantity: 10, available_stock: 10, reserved_quantity: 0, sold_quantity: 0 };
+  const updated = { ...variant, stock_quantity: 18, available_stock: 18 };
+  get.mockResolvedValueOnce({ ...product, variants: [variant] })
+    .mockResolvedValue({ ...product, stock_quantity: 18, available_stock: 18, variants: [updated] });
+  post.mockResolvedValue(updated);
+  render(<ProductsPage />);
+  fireEvent.click(screen.getByRole('button', { name: 'View Details' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Adjust Stock' }));
+  fireEvent.change(screen.getByLabelText('Units to add or remove'), { target: { value: '8' } });
+  fireEvent.change(screen.getByLabelText('Adjustment reason'), { target: { value: 'Delivery' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm Adjustment' }));
+  expect(await screen.findByText('Stock: 18 (Available: 18)')).toBeInTheDocument();
+  expect(post).toHaveBeenCalledWith('/variants/101/adjust-stock', { delta: 8, reason: 'Delivery' });
+  fireEvent.click(screen.getByRole('button', { name: 'Adjust Stock' }));
+  expect(screen.getByText('18 in total, with 0 reserved and 0 already sold.')).toBeInTheDocument();
+  expect(screen.getByLabelText('Units to add or remove')).toHaveValue(null);
+}, 15000);
+
+it('shows newly generated variants without reopening product details', async () => {
+  const product = { ...existingProduct, slug: 'existing' };
+  productState.products = [product];
+  productState.total = 1;
+  const variant = { id: 101, product_id: 7, sku: 'P-7', size: 'M', color_name: 'Black', is_active: true,
+    stock_quantity: 10, available_stock: 10, reserved_quantity: 0, sold_quantity: 0 };
+  const variants = [variant, { ...variant, id: 102, sku: 'P-8', size: 'ONE_SIZE', color_name: 'Default' }];
+  get.mockResolvedValueOnce({ ...product, variants: [variant] }).mockResolvedValue({ ...product, variants });
+  post.mockResolvedValue(variants);
+  render(<ProductsPage />);
+  fireEvent.click(screen.getByRole('button', { name: 'View Details' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Add Variants' }));
+  fireEvent.click(screen.getByRole('button', { name: /Freesize/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Generate Variant Matrix' }));
+  expect(await screen.findByText('P-8')).toBeInTheDocument();
+}, 15000);
 it('stages several images for a new product, uploads them in order and marks only the first as cover', async()=>{
   post.mockResolvedValue({id:7,name:'New product',price:10,currency:'USD',stock_quantity:0,reserved_quantity:0,sold_quantity:0,is_active:true,category:null,description:null,images:[],created_at:null,updated_at:null});
   upload.mockResolvedValue({id:'x',url:'https://images.example.test/x.png'});

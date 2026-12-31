@@ -1,7 +1,9 @@
 /* eslint-disable @next/next/no-img-element */
 import { fireEvent,render,screen,waitFor } from '@testing-library/react';
+import { useState } from 'react';
 import { beforeEach,expect,it,vi } from 'vitest';
 import { AdminProductImages } from '../components/admin/product-images';
+import type { ProductImage } from '../lib/types';
 const { remove, upload, patch, put } = vi.hoisted(() => ({ remove: vi.fn(), upload: vi.fn(), patch: vi.fn(), put: vi.fn() }));
 vi.mock('@/lib/api', () => ({ apiDelete: remove, apiUpload: upload, apiPatch: patch, apiPut: put }));
 vi.mock('next/image', () => ({ default: ({ src, alt }: { src: string; alt: string }) => <img src={src} alt={alt} /> }));
@@ -158,15 +160,34 @@ it('saves a new display order when an image is moved later', async () => {
   expect(put).toHaveBeenCalledWith('/products/7/images/order', { image_ids: ['two', 'one'] });
 });
 
-it('uploads several selected files one after another', async () => {
+it('keeps every upload visible and reorders the full gallery without reopening', async () => {
   upload.mockResolvedValueOnce({ id: 'a', url: '/a.png', is_primary: false }).mockResolvedValueOnce({ id: 'b', url: '/b.png', is_primary: false });
-  const { container } = render(
-    <AdminProductImages productId={7} images={images} onImagesChange={() => {}} onUploadSuccess={() => {}} />,
-  );
+  put.mockResolvedValue([]);
+  function Gallery() {
+    const [current, setCurrent] = useState<ProductImage[]>(images);
+    return <AdminProductImages productId={7} images={current} onImagesChange={setCurrent} onUploadSuccess={() => {}} />;
+  }
+  const { container } = render(<Gallery />);
   fireEvent.change(generalInput(container), {
     target: { files: [new File(['1'], 'a.png', { type: 'image/png' }), new File(['2'], 'b.png', { type: 'image/png' })] },
   });
-  await waitFor(() => expect(upload).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(generalInput(container)).toBeEnabled());
+  expect(screen.getAllByRole('img', { name: /Product image/ }).map(image => image.getAttribute('src')))
+    .toEqual(['/one.png', '/two.png', '/a.png', '/b.png']);
+  fireEvent.click(screen.getByRole('button', { name: 'Move image 4 earlier' }));
+  await waitFor(() => expect(put).toHaveBeenCalledWith('/products/7/images/order', { image_ids: ['one', 'two', 'b', 'a'] }));
+});
+
+it('makes the first successful file the cover even if an earlier file was invalid', async () => {
+  upload.mockResolvedValue({ id: 'a', url: '/a.png', is_primary: true });
+  const { container } = render(
+    <AdminProductImages productId={7} images={[]} onImagesChange={() => {}} onUploadSuccess={() => {}} />,
+  );
+  fireEvent.change(generalInput(container), {
+    target: { files: [new File(['1'], 'bad.txt', { type: 'text/plain' }), new File(['2'], 'a.png', { type: 'image/png' })] },
+  });
+  expect(await screen.findByRole('alert')).toHaveTextContent('bad.txt');
+  expect(upload.mock.calls[0][1].get('is_primary')).toBe('true');
 });
 
 it('lets the admin mark a photo of someone wearing the garment', () => {

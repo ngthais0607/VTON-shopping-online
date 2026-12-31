@@ -36,7 +36,7 @@ export function ProductDetailsDialog({
           open={!!product}
           onOpenChange={() => onClose()}
         >
-          <DialogContent className="admin-dialog max-w-2xl max-h-[90dvh] overflow-y-auto">
+          <DialogContent className="admin-dialog sm:max-w-2xl max-h-[90dvh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>{product.name}</DialogTitle>
               <DialogDescription>

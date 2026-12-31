@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { AlertTriangle, Loader2, ShieldCheck, Sparkles, Trash2, Upload, X } from "lucide-react";
 import { toast } from "sonner";
 
@@ -32,7 +33,20 @@ interface TryOnModalProps {
 
 type Phase = "form" | "working" | "done" | "failed";
 
-export function TryOnModal({
+export function TryOnModal(props: TryOnModalProps) {
+  const { user, isLoading } = useSession();
+  // Never pair a prior shopper's or garment's submission with the new selection.
+  return (
+    <SessionTryOnModal
+      key={JSON.stringify([user?.id, props.productId, props.variantId, props.imageId])}
+      {...props}
+      userId={user?.id}
+      sessionLoading={isLoading}
+    />
+  );
+}
+
+function SessionTryOnModal({
   isOpen,
   onClose,
   productId,
@@ -40,108 +54,60 @@ export function TryOnModal({
   variantId,
   imageId,
   imageUrl,
-}: TryOnModalProps) {
-  const { user, isLoading: sessionLoading } = useSession();
+  userId,
+  sessionLoading,
+}: TryOnModalProps & { userId?: number; sessionLoading: boolean }) {
+  const pathname = usePathname();
   const [phase, setPhase] = useState<Phase>("form");
   const [file, setFile] = useState<File | null>(null);
+  const fileSelection = useRef(0);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [resultUrl, setResultUrl] = useState<string | null>(null);
-  const [consent, setConsent] = useState(false);
+  const [consentKey, setConsentKey] = useState<string | null>(null);
   const [task, setTask] = useState<VtonTask | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [quota, setQuota] = useState<VtonQuota | null>(null);
-  const idempotencyKey = useRef<string>(newIdempotencyKey());
+  const [quotaError, setQuotaError] = useState(false);
+  const quotaRequest = useRef(0);
+  const idempotencyKey = useRef<string | null>(null);
   const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cancelled = useRef(false);
-  const pollRef = useRef<((taskId: string, startedAt: number, generation: number) => void) | null>(null);
   // Bumped whenever polling is stopped or restarted so an in-flight request of an older loop cannot reschedule.
   const pollGeneration = useRef(0);
-  const networkErrors = useRef(0);
-  const historyUrls = useRef<string[]>([]);
   const [history, setHistory] = useState<{ task: VtonTask; url: string; blob: Blob }[]>([]);
 
-  const stopPolling = () => {
-    pollGeneration.current += 1;
-    if (pollTimer.current) clearTimeout(pollTimer.current);
-    pollTimer.current = null;
-  };
+  const clearPhoto = useCallback(() => {
+    // Invalidate any pending decode as well as the visible selection.
+    fileSelection.current += 1;
+    setFile(null);
+    setPreviewUrl(null);
+    setConsentKey(null);
+    idempotencyKey.current = null;
+    setError(null);
+  }, []);
 
-  const beginPolling = useCallback((taskId: string) => {
+  const stopPolling = useCallback(() => {
     pollGeneration.current += 1;
     if (pollTimer.current) clearTimeout(pollTimer.current);
     pollTimer.current = null;
-    pollRef.current?.(taskId, Date.now(), pollGeneration.current);
   }, []);
 
   const loadQuota = useCallback(async () => {
+    const request = ++quotaRequest.current;
+    setQuotaError(false);
     try {
-      setQuota(await apiGet<VtonQuota>("/vton/quota"));
+      const next = await apiGet<VtonQuota>("/vton/quota");
+      if (cancelled.current || request !== quotaRequest.current) return;
+      if (!next.processor || !next.processor_key) throw new Error("Missing photo processor");
+      setConsentKey(key => key === next.processor_key ? key : null);
+      setQuota(next);
     } catch {
+      if (cancelled.current || request !== quotaRequest.current) return;
       setQuota(null);
+      setConsentKey(null);
+      setQuotaError(true);
     }
   }, []);
-
-  useEffect(() => {
-    if (isOpen && user) void loadQuota();
-  }, [isOpen, user, loadQuota]);
-
-  // Earlier finished try-ons for this product (the server keeps them for the retention window).
-  const loadHistory = useCallback(async () => {
-    try {
-      const page = await apiGet<VtonTaskPage>("/vton/tasks?limit=20");
-      const items = Array.isArray(page?.items) ? page.items : [];
-      const done = items
-        .filter((t) => t.product_id === productId && t.status === "succeeded" && t.has_result)
-        .slice(0, 6);
-      const loaded = await Promise.all(
-        done.map(async (t) => {
-          try {
-            const blob = await apiGetBlob(`/vton/tasks/${t.id}/result`);
-            return { task: t, blob, url: URL.createObjectURL(blob) };
-          } catch {
-            return null;
-          }
-        }),
-      );
-      const next = loaded.filter((x): x is { task: VtonTask; url: string; blob: Blob } => x !== null);
-      historyUrls.current.forEach((u) => URL.revokeObjectURL(u));
-      historyUrls.current = next.map((x) => x.url);
-      setHistory(next);
-    } catch {
-      // History is optional; the form still works without it.
-    }
-  }, [productId]);
-
-  useEffect(() => {
-    if (isOpen && user) void loadHistory();
-  }, [isOpen, user, loadHistory]);
-  useEffect(() => {
-    const urls = historyUrls;
-    return () => urls.current.forEach((u) => URL.revokeObjectURL(u));
-  }, []);
-
-  // Closing the modal does not cancel generation: pick an in-flight task back up.
-  useEffect(() => {
-    if (!isOpen || !user) return;
-    let active = true;
-    void (async () => {
-      try {
-        const page = await apiGet<VtonTaskPage>("/vton/tasks?limit=5");
-        const running = Array.isArray(page?.items)
-          ? page.items.find((t) => t.product_id === productId && !isVtonTerminal(t.status))
-          : undefined;
-        if (!active || !running || pollTimer.current) return;
-        setTask(running);
-        setPhase("working");
-        beginPolling(running.id);
-      } catch {
-        // Resume is best effort; the form still works.
-      }
-    })();
-    return () => {
-      active = false;
-    };
-  }, [isOpen, user, productId, beginPolling]);
 
   useEffect(() => {
     cancelled.current = false;
@@ -149,7 +115,54 @@ export function TryOnModal({
       cancelled.current = true;
       stopPolling();
     };
-  }, []);
+  }, [stopPolling]);
+
+  useEffect(() => {
+    if (isOpen && userId) void loadQuota();
+  }, [isOpen, userId, loadQuota]);
+
+  // Discover a job from another visit only on the form. A known active job
+  // is always resumed by ID, even if it finished while the dialog was closed.
+  useEffect(() => {
+    if (!isOpen || !userId || phase !== "form") return;
+    let active = true;
+    const urls: string[] = [];
+    const loadHistory = async () => {
+      const page = await apiGet<VtonTaskPage>("/vton/tasks?limit=20");
+      if (!active) return;
+      const items = Array.isArray(page?.items) ? page.items : [];
+      const running = items.find(t => t.product_id === productId && !isVtonTerminal(t.status));
+      if (running) {
+        clearPhoto();
+        setTask(running);
+        setPhase("working");
+        return;
+      }
+      const done = items
+        .filter((t) => t.product_id === productId && t.status === "succeeded" && t.has_result)
+        .slice(0, 6);
+      const loaded = await Promise.all(
+        done.map(async (t) => {
+          try {
+            const blob = await apiGetBlob(`/vton/tasks/${t.id}/result`);
+            if (!active) return null;
+            const url = URL.createObjectURL(blob);
+            urls.push(url);
+            return { task: t, blob, url };
+          } catch {
+            return null;
+          }
+        }),
+      );
+      if (active) setHistory(loaded.filter(x => x !== null));
+    };
+    void loadHistory().catch(() => { /* History is optional. */ });
+    return () => {
+      active = false;
+      urls.forEach(url => URL.revokeObjectURL(url));
+      setHistory([]);
+    };
+  }, [isOpen, userId, productId, phase, clearPhoto]);
 
   // Object URLs hold the (private) photo in memory: always revoke them.
   useEffect(() => {
@@ -164,7 +177,7 @@ export function TryOnModal({
     };
   }, [resultUrl]);
 
-  const finish = useCallback(async (finished: VtonTask) => {
+  const finish = useCallback(async (finished: VtonTask, generation: number) => {
     setTask(finished);
     if (finished.status === "failed") {
       setError(vtonErrorMessage(finished.error_code));
@@ -174,57 +187,55 @@ export function TryOnModal({
     }
     try {
       const blob = await apiGetBlob(`/vton/tasks/${finished.id}/result`);
-      if (!cancelled.current) {
-        setResultUrl(URL.createObjectURL(blob));
-        setPhase("done");
-      }
+      if (cancelled.current || generation !== pollGeneration.current) return;
+      setResultUrl(URL.createObjectURL(blob));
+      setPhase("done");
     } catch (err) {
+      if (cancelled.current || generation !== pollGeneration.current) return;
       setError(vtonErrorMessage(err));
       setPhase("failed");
     }
     void loadQuota();
-    void loadHistory();
-  }, [loadQuota, loadHistory]);
+  }, [loadQuota]);
 
-  const poll = useCallback(
-    (taskId: string, startedAt: number, generation: number) => {
-      pollTimer.current = setTimeout(async () => {
-        pollTimer.current = null;
-        if (cancelled.current || generation !== pollGeneration.current) return;
-        try {
-          const current = await apiGet<VtonTask>(`/vton/tasks/${taskId}`);
-          if (cancelled.current || generation !== pollGeneration.current) return;
-          networkErrors.current = 0;
-          setTask(current);
-          if (isVtonTerminal(current.status)) {
-            await finish(current);
-            return;
-          }
-        } catch (err) {
-          if (cancelled.current || generation !== pollGeneration.current) return;
-          networkErrors.current += 1;
-          if (!isTransientVtonError(err) || networkErrors.current > VTON_POLL_MAX_NETWORK_ERRORS) {
-            setError(vtonErrorMessage(err));
-            setPhase("failed");
-            return;
-          }
-        }
-        if (Date.now() - startedAt > VTON_POLL_TIMEOUT_MS) {
-          setError(vtonErrorMessage("engine_timeout"));
+  const taskId = phase === "working" ? task?.id : undefined;
+  const finishedTask = taskId && task && isVtonTerminal(task.status) ? task : null;
+  useEffect(() => {
+    if (!isOpen || !taskId || !userId) return;
+    const generation = ++pollGeneration.current;
+    if (finishedTask) {
+      void finish(finishedTask, generation);
+      return stopPolling;
+    }
+    const startedAt = Date.now();
+    let networkErrors = 0;
+    const poll = async () => {
+      if (generation !== pollGeneration.current) return;
+      try {
+        const current = await apiGet<VtonTask>(`/vton/tasks/${taskId}`);
+        if (generation !== pollGeneration.current) return;
+        networkErrors = 0;
+        setTask(current);
+        if (isVtonTerminal(current.status)) return;
+      } catch (err) {
+        if (generation !== pollGeneration.current) return;
+        if (!isTransientVtonError(err) || ++networkErrors > VTON_POLL_MAX_NETWORK_ERRORS) {
+          setError(vtonErrorMessage(err));
           setPhase("failed");
           return;
         }
-        pollRef.current?.(taskId, startedAt, generation);
-      }, VTON_POLL_INTERVAL_MS);
-    },
-    [finish],
-  );
+      }
+      if (Date.now() - startedAt > VTON_POLL_TIMEOUT_MS) {
+        setError(vtonErrorMessage("engine_timeout"));
+        setPhase("failed");
+        return;
+      }
+      pollTimer.current = setTimeout(poll, VTON_POLL_INTERVAL_MS);
+    };
+    pollTimer.current = setTimeout(poll, VTON_POLL_INTERVAL_MS);
+    return stopPolling;
+  }, [isOpen, userId, taskId, finishedTask, finish, stopPolling]);
 
-  useEffect(() => {
-    pollRef.current = poll;
-  }, [poll]);
-
-  const [photoWarning, setPhotoWarning] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   useEffect(() => {
@@ -270,20 +281,18 @@ export function TryOnModal({
   const [elapsed, setElapsed] = useState(0);
 
   useEffect(() => {
-    if (phase !== "working") return;
+    if (!isOpen || phase !== "working") return;
     const started = Date.now();
     setElapsed(0);
     const timer = setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 1000);
     return () => clearInterval(timer);
-  }, [phase]);
+  }, [isOpen, phase]);
 
   const onPickFile = async (picked: File | null) => {
-    setError(null);
-    setPhotoWarning(null);
+    clearPhoto();
+    const selection = fileSelection.current;
     if (picked && picked.size > VTON_MAX_PHOTO_BYTES) {
       setError(vtonErrorMessage("image_too_large"));
-      setFile(null);
-      setPreviewUrl(null);
       return;
     }
     if (picked && typeof createImageBitmap === "function") {
@@ -291,27 +300,27 @@ export function TryOnModal({
         const bitmap = await createImageBitmap(picked);
         const { width, height } = bitmap;
         bitmap.close?.();
+        if (selection !== fileSelection.current || cancelled.current) return;
         if (Math.min(width, height) < 256) {
           setError(`This photo is too small (${width}×${height}). Use one at least 256 px on each side.`);
-          setFile(null);
-          setPreviewUrl(null);
           return;
         }
-        if (width > height * 1.1) {
-          setPhotoWarning("This photo is landscape. A portrait photo showing your body from head to hips works best.");
+        if (width > height) {
+          setError(vtonErrorMessage("person_image_not_portrait"));
+          return;
         }
       } catch {
+        if (selection !== fileSelection.current || cancelled.current) return;
         setError("This file cannot be read as an image. Try a different photo.");
-        setFile(null);
-        setPreviewUrl(null);
         return;
       }
     }
     setFile(picked);
   };
 
+  const consent = Boolean(consentKey && quota?.processor_key === consentKey);
   const submit = async () => {
-    if (!file || !consent) return;
+    if (!file || !consent || !consentKey || !quota || quota.remaining <= 0) return;
     setError(null);
     setPhase("working");
     const form = new FormData();
@@ -320,17 +329,22 @@ export function TryOnModal({
     if (variantId) form.append("variant_id", String(variantId));
     if (imageId) form.append("image_id", imageId);
     form.append("consent", "true");
+    form.append("processor_key", consentKey);
+    idempotencyKey.current ??= newIdempotencyKey();
     try {
       const created = await apiUpload<VtonTask>("/vton/tasks", form, {
         "Idempotency-Key": idempotencyKey.current,
       });
-      setTask(created);
-      if (isVtonTerminal(created.status)) await finish(created);
-      else beginPolling(created.id);
+      if (!cancelled.current) setTask(created);
     } catch (err) {
+      if (cancelled.current) return;
       setError(vtonErrorMessage(err));
+      setConsentKey(null);
+      void loadQuota();
       setPhase("form");
-      idempotencyKey.current = newIdempotencyKey();
+      // A lost response may have already used a quota slot. Reuse that
+      // request key until the shopper changes the photo or starts over.
+      if (!isTransientVtonError(err)) idempotencyKey.current = null;
     }
   };
 
@@ -339,21 +353,21 @@ export function TryOnModal({
     setPhase("form");
     setError(null);
     setTask(null);
+    setConsentKey(null);
     setResultUrl(null);
-    idempotencyKey.current = newIdempotencyKey();
+    idempotencyKey.current = null;
   };
 
   const eraseData = async () => {
     if (!task) return;
     try {
       await apiDelete(`/vton/tasks/${task.id}`);
+      if (cancelled.current) return;
       toast.success("Your photo has been deleted.");
-      setFile(null);
-      setPreviewUrl(null);
+      clearPhoto();
       reset();
-      void loadHistory();
     } catch (err) {
-      toast.error(vtonErrorMessage(err));
+      if (!cancelled.current) toast.error(vtonErrorMessage(err));
     }
   };
 
@@ -365,6 +379,8 @@ export function TryOnModal({
   if (!isOpen) return null;
 
   const outOfQuota = quota !== null && quota.remaining <= 0;
+  // Recovered and historical tasks do not include their original gallery ID.
+  const selectedLook = phase === "form" || file ? imageUrl : undefined;
 
   return (
     <div
@@ -389,21 +405,23 @@ export function TryOnModal({
           <h2 className="text-lg font-extrabold text-slate-900">Virtual try-on</h2>
         </div>
         <div className="mb-4 flex items-center gap-3">
-          {imageUrl && (
+          {selectedLook && (
             // eslint-disable-next-line @next/next/no-img-element
-            <img src={imageUrl} alt="Photo you are trying on" className="h-16 w-12 rounded-lg border border-slate-200 object-cover" />
+            <img src={selectedLook} alt="Photo you are trying on" className="h-16 w-12 rounded-lg border border-slate-200 object-cover" />
           )}
           <p className="text-sm text-slate-600">
             {productName}
-            {imageUrl && <span className="block text-xs text-slate-400">Trying on the photo you selected</span>}
+            {selectedLook && <span className="block text-xs text-slate-400">Trying on the photo you selected</span>}
           </p>
         </div>
 
-        {!sessionLoading && !user ? (
+        {sessionLoading && !userId ? (
+          <p role="status">Loading account…</p>
+        ) : !userId ? (
           <div className="rounded-2xl bg-slate-50 p-6 text-center">
             <p className="mb-4 text-sm text-slate-700">Sign in to use virtual try-on.</p>
             <Link
-              href="/login"
+              href={`/login?next=${encodeURIComponent(pathname)}`}
               className="inline-block rounded-xl bg-sky-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-sky-700"
             >
               Sign in
@@ -414,11 +432,11 @@ export function TryOnModal({
             <div className="grid gap-5 sm:grid-cols-2">
               <label
                 htmlFor="vton-photo"
-                className="flex aspect-[3/4] cursor-pointer flex-col items-center justify-center gap-2 overflow-hidden rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 text-center text-sm text-slate-500 hover:border-sky-400"
+                className="flex aspect-[3/4] cursor-pointer flex-col items-center justify-center gap-2 overflow-hidden rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 text-center text-sm text-slate-500 hover:border-sky-400 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-ring"
               >
                 {previewUrl ? (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img src={previewUrl} alt="Your photo" className="h-full w-full object-cover" />
+                  <img src={previewUrl} alt="Your photo" className="h-full w-full object-contain" />
                 ) : (
                   <>
                     <Upload className="h-6 w-6" />
@@ -446,21 +464,29 @@ export function TryOnModal({
               </ul>
             </div>
 
-            <label className="flex items-start gap-2 text-xs text-slate-700">
-              <input
-                type="checkbox"
-                checked={consent}
-                onChange={(e) => setConsent(e.target.checked)}
-                className="mt-0.5"
-              />
-              <span>
-                I agree to TrueLook processing this photo to create a try-on image. It is stored privately, only
-                visible to me, and automatically deleted after {quota?.retention_hours ?? 24} hours (or immediately
-                on request).
-              </span>
-            </label>
+            {quota ? (
+              <label className="flex items-start gap-2 text-xs text-slate-700">
+                <input
+                  type="checkbox"
+                  disabled={!file}
+                  checked={consent}
+                  onChange={(e) => setConsentKey(e.target.checked ? quota.processor_key : null)}
+                  className="mt-0.5"
+                />
+                <span>
+                  I agree that TrueLook may send my photo to FASHN at {quota.processor}
+                  {quota.processor.endsWith(".hf.space") && " (hosted by Hugging Face)"} to generate my try-on.
+                  TrueLook stores my photo and result privately for {quota.retention_hours} hours.
+                  Deletion requests and this retention period apply only to TrueLook’s copies.
+                </span>
+              </label>
+            ) : quotaError ? (
+              <p role="alert" className="text-xs text-rose-700">
+                Unable to verify where your photo will be processed.{" "}
+                <button type="button" className="underline" onClick={loadQuota}>Retry</button>
+              </p>
+            ) : <p className="text-xs text-slate-500">Checking the photo processor…</p>}
 
-            {photoWarning && !error && <p className="text-xs font-medium text-amber-700">{photoWarning}</p>}
             {error && <p role="alert" className="text-sm font-medium text-rose-600">{error}</p>}
             <p className="text-xs text-slate-500">
               Real AI try-on can take several minutes. You can close this window and come back; your result will be waiting here.
@@ -477,7 +503,7 @@ export function TryOnModal({
                       <button
                         type="button"
                         onClick={() => {
-                          setPreviewUrl(null);
+                          clearPhoto();
                           setResultUrl(URL.createObjectURL(blob));
                           setTask(past);
                           setPhase("done");
@@ -514,8 +540,8 @@ export function TryOnModal({
             </p>
             {task?.status !== "processing" && elapsed >= 60 && (
               <p className="max-w-sm text-xs font-medium text-amber-700">
-                Still waiting for a worker to pick this up. If it stays here, the try-on worker may be offline —
-                please try again in a moment.
+                Try-ons are created one at a time, so there may be others ahead of you. If yours does not start,
+                the service may be temporarily unavailable; it will start by itself once the service is back.
               </p>
             )}
             <p className="text-xs text-slate-500">
@@ -528,14 +554,14 @@ export function TryOnModal({
               {previewUrl && (
                 <figure>
                   {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={previewUrl} alt="Original photo" className="aspect-[3/4] w-full rounded-2xl object-cover" />
+                  <img src={previewUrl} alt="Original photo" className="aspect-[3/4] w-full rounded-2xl bg-slate-50 object-contain" />
                   <figcaption className="mt-1 text-center text-xs text-slate-500">Original</figcaption>
                 </figure>
               )}
               {resultUrl && (
                 <figure>
                   {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={resultUrl} alt="Try-on result" className="aspect-[3/4] w-full rounded-2xl object-cover" />
+                  <img src={resultUrl} alt="Try-on result" className="aspect-[3/4] w-full rounded-2xl bg-slate-50 object-contain" />
                   <figcaption className="mt-1 text-center text-xs text-slate-500">Result</figcaption>
                 </figure>
               )}

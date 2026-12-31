@@ -1,6 +1,7 @@
 "use client";
 
 
+import { ErrorNotice } from "@/components/admin/error-notice";
 import { ProductFormFields } from "@/components/admin/product-form-fields";
 import { VariantMatrixGenerator } from "@/components/admin/variant-matrix-generator";
 import { VariantStockDialog } from "@/components/admin/variant-stock-dialog";
@@ -91,6 +92,8 @@ export default function ProductsPage() {
     sort_by: sortBy,
   });
 
+  // Nothing was received: the page must not claim there are zero products.
+  const failed = !!productsError && !loading && products.length === 0;
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [deleteProduct, setDeleteProduct] = useState<Product | null>(null);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
@@ -239,6 +242,19 @@ export default function ProductsPage() {
     catch (error) { setSaveError(error instanceof Error ? error.message : 'Unable to load product'); }
     finally { setLoadingProduct(false); }
   };
+
+  const refreshAfterVariantChange = async (productId: number) => {
+    await mutateProducts();
+    // The list contains summaries. Refresh the open detail separately for stock and variants.
+    if (selectedProduct?.id !== productId || !selectedProduct.slug) return;
+    try {
+      const detail = await apiGet<Product>(`/products/by-slug/${selectedProduct.slug}`);
+      setSelectedProduct(current => current?.id === productId ? detail : current);
+    } catch {
+      setSelectedProduct(current => current?.id === productId ? null : current);
+      setSaveError("Changes saved. Reopen the product to load the latest stock.");
+    }
+  };
   const handleUpdateProduct = async () => {
     if (!editingProduct) return;
     const { stock_quantity, reserved_quantity, sold_quantity, ...patchPayload } = formData;
@@ -276,17 +292,10 @@ export default function ProductsPage() {
 
       <main className="flex-1 p-4 sm:p-6 lg:p-8">
         {loadingProduct && <p role="status" className="text-sm text-muted-foreground">Loading product details...</p>}
-        {productsError && <p role="alert"><span>{productsError.message}</span> <button onClick={()=>mutateProducts()}>Retry products</button></p>}
-        {categoriesError && <p role="alert"><span>{categoriesError.message}</span> <button onClick={()=>retryCategories()}>Retry categories</button></p>}
+        {productsError && <ErrorNotice message={productsError.message} onRetry={() => mutateProducts()} retryLabel="Retry products" />}
+        {categoriesError && <ErrorNotice message={categoriesError.message} onRetry={() => retryCategories()} retryLabel="Retry categories" />}
         {categoriesLoading && <p>Loading categories...</p>}
-        {saveError && !createDialogOpen && (
-          <p
-            role="alert"
-            className="mb-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm font-medium text-red-700"
-          >
-            {saveError}
-          </p>
-        )}
+        {saveError && !createDialogOpen && <ErrorNotice message={saveError} />}
         {/* Filters and Controls */}
         <div className="space-y-4 mb-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -427,9 +436,9 @@ export default function ProductsPage() {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All Stock</SelectItem>
-                <SelectItem value="instock">In Stock</SelectItem>
-                <SelectItem value="low">Low Stock</SelectItem>
-                <SelectItem value="outofstock">Out of Stock</SelectItem>
+                <SelectItem value="in_stock">In Stock</SelectItem>
+                <SelectItem value="low_stock">Low Stock</SelectItem>
+                <SelectItem value="out_of_stock">Out of Stock</SelectItem>
               </SelectContent>
             </Select>
 
@@ -439,18 +448,18 @@ export default function ProductsPage() {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="latest">Latest</SelectItem>
-                <SelectItem value="price-asc">Price: Low to High</SelectItem>
-                <SelectItem value="price-desc">Price: High to Low</SelectItem>
-                <SelectItem value="stock-asc">Stock: Low to High</SelectItem>
-                <SelectItem value="stock-desc">Stock: High to Low</SelectItem>
-                <SelectItem value="sold-desc">Most Sold</SelectItem>
+                <SelectItem value="price_asc">Price: Low to High</SelectItem>
+                <SelectItem value="price_desc">Price: High to Low</SelectItem>
+                <SelectItem value="stock_asc">Stock: Low to High</SelectItem>
+                <SelectItem value="stock_desc">Stock: High to Low</SelectItem>
+                <SelectItem value="sold_desc">Most Sold</SelectItem>
               </SelectContent>
             </Select>
           </div>
         </div>
 
         {/* Products Display */}
-        <AdminProductList
+        {!failed && <AdminProductList
           loading={loading}
           viewMode={viewMode}
           products={filteredProducts}
@@ -469,7 +478,7 @@ export default function ProductsPage() {
             setMatrixDialogOpen(true);
           }}
           onDelete={setDeleteProduct}
-        />
+        />}
 
         {!loading && !productsError && filteredProducts.length === 0 && (
           <Card className="p-12 text-center">
@@ -507,7 +516,7 @@ export default function ProductsPage() {
       {/* Variant Matrix Generator Modal */}
       {matrixProduct && (
         <Dialog open={matrixDialogOpen} onOpenChange={setMatrixDialogOpen}>
-          <DialogContent className="admin-dialog max-w-3xl max-h-[90vh] overflow-y-auto p-0 border-0 bg-transparent shadow-none">
+          <DialogContent className="admin-dialog sm:max-w-3xl max-h-[90vh] overflow-y-auto p-0 border-0 bg-transparent shadow-none">
             <DialogTitle className="sr-only">Clothing size and color variants</DialogTitle>
             <DialogDescription className="sr-only">Generate size and color combinations for this product.</DialogDescription>
             <VariantMatrixGenerator
@@ -515,7 +524,7 @@ export default function ProductsPage() {
               onGenerate={async (payload) => {
                 try {
                   await apiPost(`/products/${matrixProduct.id}/variants/bulk`, payload);
-                  await mutateProducts();
+                  await refreshAfterVariantChange(matrixProduct.id);
                   setMatrixDialogOpen(false);
                 } catch (err: unknown) {
                   alert(err instanceof Error && err.message ? err.message : "Failed to generate variants");
@@ -535,7 +544,7 @@ export default function ProductsPage() {
           if (!stockDialogVariant) return;
           try {
             await apiPost(`/variants/${stockDialogVariant.id}/adjust-stock`, data);
-            await mutateProducts();
+            await refreshAfterVariantChange(stockDialogVariant.product_id);
             setStockDialogVariant(null);
           } catch (err: unknown) {
             alert(err instanceof Error && err.message ? err.message : "Failed to adjust variant stock");

@@ -10,7 +10,7 @@ interface ImageUploaderProps {
   productId?: number;
   currentImageUrl?: string;
   onUploadSuccess: (url: string) => void;
-  onImageUploaded?: (image: ProductImage) => void;
+  onImagesUploaded?: (images: ProductImage[]) => void;
   onFileSelected?: (file: File | null) => void;
   onBusyChange?: (busy: boolean) => void;
   /** Sent to the API; defaults match the previous behaviour (model_photo, primary). */
@@ -49,7 +49,7 @@ async function checkImage(file: File, kind: ProductImageKind): Promise<string | 
   return null;
 }
 
-export function ImageUploader({ productId, currentImageUrl, onUploadSuccess, onImageUploaded, onFileSelected, onBusyChange, kind = "model_photo", colorName = null, isPrimary = true, label = "Product Image", hint = "PNG, JPG, WEBP up to 5MB", multiple = false, dropzoneOnly = false, onFilesPicked }: ImageUploaderProps) {
+export function ImageUploader({ productId, currentImageUrl, onUploadSuccess, onImagesUploaded, onFileSelected, onBusyChange, kind = "model_photo", colorName = null, isPrimary = true, label = "Product Image", hint = "PNG, JPG, WEBP up to 5MB", multiple = false, dropzoneOnly = false, onFilesPicked }: ImageUploaderProps) {
   const [dragActive, setDragActive] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [previewUrl, setPreviewUrl] = useState<string | null>(currentImageUrl || null);
@@ -72,8 +72,8 @@ export function ImageUploader({ productId, currentImageUrl, onUploadSuccess, onI
     }
   };
 
-  /** Returns an error message, or null when the file was handled. */
-  const processFile = async (file: File, primary: boolean): Promise<string | null> => {
+  /** Returns a saved image, null for a local preview, or an error message. */
+  const processFile = async (file: File, primary: boolean): Promise<ProductImage | string | null> => {
     if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
       return "Please select a valid image file (PNG, JPG, WEBP)";
     }
@@ -106,9 +106,8 @@ export function ImageUploader({ productId, currentImageUrl, onUploadSuccess, onI
       }
 
       if (primary) setPreviewUrl(uploadedUrl);
-      if (uploadedImage) onImageUploaded?.(uploadedImage);
       onUploadSuccess(uploadedUrl);
-      return null;
+      return uploadedImage ?? null;
     } catch (err: any) {
       console.error("Upload failed", err);
       return err.message || "Failed to upload image";
@@ -139,12 +138,18 @@ export function ImageUploader({ productId, currentImageUrl, onUploadSuccess, onI
     busyRef.current = true;
     onBusyChange?.(true);
     const failures: string[] = [];
+    const uploaded: ProductImage[] = [];
     try {
       for (let index = 0; index < batch.length; index += 1) {
         setProgress({ done: index, total: batch.length });
-        const message = await processFile(batch[index], isPrimary && index === 0);
-        if (message) failures.push(batch.length > 1 ? `${batch[index].name}: ${message}` : message);
+        const result = await processFile(batch[index], isPrimary && uploaded.length === 0);
+        if (typeof result === "string") {
+          failures.push(batch.length > 1 ? `${batch[index].name}: ${result}` : result);
+        } else if (result) {
+          uploaded.push(result);
+        }
       }
+      if (uploaded.length) onImagesUploaded?.(uploaded);
     } finally {
       setProgress(null);
       setUploading(false);

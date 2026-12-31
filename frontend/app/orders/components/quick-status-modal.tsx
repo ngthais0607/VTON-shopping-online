@@ -9,9 +9,13 @@ DialogHeader,
 DialogTitle,
 } from "@/components/ui/dialog";
 import { apiPut } from "@/lib/api";
+import { useVietQRDeadline, vietQRDeadlinePassed } from "@/hooks/use-vietqr-deadline";
+import { ORDER_STATUS_LABELS } from "@/lib/order-status";
 import { Order, OrderPaymentMethod, OrderStatus } from "@/lib/types";
+import { formatCurrency } from "@/lib/utils";
 import { Banknote, Check, CheckCircle2, Loader2, Truck, XCircle } from "lucide-react";
 import { useState } from "react";
+import { toast } from "sonner";
 import { useSWRConfig } from 'swr';
 
 interface QuickStatusModalProps {
@@ -38,16 +42,6 @@ const ALLOWED_TRANSITIONS: Record<OrderPaymentMethod, Partial<Record<OrderStatus
   },
 };
 
-const STATUS_LABELS: Record<OrderStatus, string> = {
-  pending: "Pending",
-  confirmed: "Confirmed",
-  paid: "Paid",
-  shipped: "Shipped",
-  delivered: "Delivered",
-  cancelled: "Cancelled",
-  expired: "Expired",
-};
-
 const ACTIONS: Partial<Record<OrderStatus, { label: string; hint: string; icon: typeof Check }>> = {
   confirmed: { label: "Confirm order", hint: "Accept this COD order", icon: CheckCircle2 },
   paid: { label: "Mark as paid", hint: "Payment has been received", icon: Banknote },
@@ -56,25 +50,55 @@ const ACTIONS: Partial<Record<OrderStatus, { label: string; hint: string; icon: 
   expired: { label: "Mark as expired", hint: "Payment window has passed", icon: XCircle },
 };
 
-export function getNextStatuses(order: Pick<Order, "payment_method" | "status">): OrderStatus[] {
-  return ALLOWED_TRANSITIONS[order.payment_method]?.[order.status] ?? [];
+/** Steps nothing leads back from: they are saved only after a second click. */
+const CONFIRMATIONS: Partial<Record<OrderStatus, { question: (id: number) => string; back: string; confirm: string; danger?: boolean }>> = {
+  cancelled: {
+    question: id => `Cancel order #${id}? Reserved stock is released and this cannot be undone.`,
+    back: "Keep order",
+    confirm: "Yes, cancel order",
+    danger: true,
+  },
+  expired: {
+    question: id => `Mark order #${id} as expired? Check that this transfer has not arrived. Reserved stock is released and this cannot be undone.`,
+    back: "Go back",
+    confirm: "Yes, mark as expired",
+    danger: true,
+  },
+  paid: {
+    question: id => `Mark order #${id} as paid? Check that you received this amount. This cannot be undone.`,
+    back: "Go back",
+    confirm: "Yes, mark as paid",
+  },
+};
+
+export function getNextStatuses(
+  order: Pick<Order, "payment_method" | "status"> & Partial<Pick<Order, "paid_at" | "payment_status" | "expires_at">>,
+): OrderStatus[] {
+  const next = ALLOWED_TRANSITIONS[order.payment_method]?.[order.status] ?? [];
+  return order.paid_at || order.payment_status === "paid" || vietQRDeadlinePassed(order)
+    ? next.filter(status => status !== "paid")
+    : next;
 }
 
 export function QuickStatusModal({ order, isOpen, onClose, onStatusUpdated }: QuickStatusModalProps) {
   const {mutate} = useSWRConfig();
   const [error, setError] = useState<string | null>(null);
   const [loadingStatus, setLoadingStatus] = useState<string | null>(null);
-  const [confirmCancel, setConfirmCancel] = useState(false);
+  const [asking, setAsking] = useState<OrderStatus | null>(null);
+  useVietQRDeadline(isOpen ? order : null);
 
   if (!order) return null;
 
   const next = getNextStatuses(order);
   const forward = next.filter((status) => status !== "cancelled");
   const canCancel = next.includes("cancelled");
+  // The transfer window can close while the question is on screen.
+  const target = asking && next.includes(asking) ? asking : null;
+  const confirmation = target && CONFIRMATIONS[target];
 
   const close = () => {
     setError(null);
-    setConfirmCancel(false);
+    setAsking(null);
     onClose();
   };
 
@@ -86,6 +110,7 @@ export function QuickStatusModal({ order, isOpen, onClose, onStatusUpdated }: Qu
       await mutate(key => typeof key === "string" && key.startsWith("/dashboard"));
       onStatusUpdated();
       close();
+      toast.success(`Order #${order.id} is now ${ORDER_STATUS_LABELS[newStatus].toLowerCase()}.`);
     } catch (err: any) {
       setError(err.message || "Failed to update order status.");
     } finally {
@@ -101,7 +126,7 @@ export function QuickStatusModal({ order, isOpen, onClose, onStatusUpdated }: Qu
             Update Order #{order.id}
           </DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">
-            Current status: <span className="font-semibold text-foreground">{STATUS_LABELS[order.status]}</span>
+            Current status: <span className="font-semibold text-foreground">{ORDER_STATUS_LABELS[order.status]}</span>
             {" · "}
             {order.payment_method === "cod" ? "Cash on delivery" : "VietQR"}
           </DialogDescription>
@@ -115,24 +140,32 @@ export function QuickStatusModal({ order, isOpen, onClose, onStatusUpdated }: Qu
 
         {next.length === 0 ? (
           <p className="py-4 text-sm text-muted-foreground">
-            This order is {STATUS_LABELS[order.status].toLowerCase()} and can no longer be changed.
+            This order is {ORDER_STATUS_LABELS[order.status].toLowerCase()} and can no longer be changed.
           </p>
-        ) : confirmCancel ? (
+        ) : target && confirmation ? (
           <div className="space-y-3 py-4">
-            <p className="text-sm text-foreground">
-              Cancel order #{order.id}? Reserved stock is released and this cannot be undone.
-            </p>
+            <p className="text-sm text-foreground">{confirmation.question(order.id)}</p>
+            {target !== "cancelled" && (
+              <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 rounded border border-border bg-background p-3 text-sm">
+                <dt className="text-muted-foreground">Amount</dt>
+                <dd className="text-right font-semibold text-foreground">{formatCurrency(order.total ?? order.total_amount, order.currency)}</dd>
+                {order.payment_memo && <>
+                  <dt className="text-muted-foreground">Transfer memo</dt>
+                  <dd className="text-right font-mono font-semibold text-foreground">{order.payment_memo}</dd>
+                </>}
+              </dl>
+            )}
             <div className="flex justify-end gap-2">
-              <Button variant="outline" disabled={loadingStatus !== null} onClick={() => setConfirmCancel(false)}>
-                Keep order
+              <Button variant="outline" disabled={loadingStatus !== null} onClick={() => setAsking(null)}>
+                {confirmation.back}
               </Button>
               <Button
                 disabled={loadingStatus !== null}
-                onClick={() => handleSelectStatus("cancelled")}
-                className="bg-red-600 hover:bg-red-700"
+                onClick={() => handleSelectStatus(target)}
+                className={confirmation.danger ? "bg-red-600 hover:bg-red-700" : undefined}
               >
-                {loadingStatus === "cancelled" && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                Yes, cancel order
+                {loadingStatus === target && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                {confirmation.confirm}
               </Button>
             </div>
           </div>
@@ -146,13 +179,13 @@ export function QuickStatusModal({ order, isOpen, onClose, onStatusUpdated }: Qu
                   key={status}
                   type="button"
                   disabled={loadingStatus !== null}
-                  onClick={() => handleSelectStatus(status)}
+                  onClick={() => CONFIRMATIONS[status] ? setAsking(status) : handleSelectStatus(status)}
                   className="flex w-full items-center justify-between rounded border border-border p-3.5 text-left text-sm transition-all hover:border-primary/40 hover:bg-background/80 disabled:opacity-60"
                 >
                   <span className="flex items-center gap-3">
                     <Icon className="h-4 w-4" />
                     <span>
-                      <span className="block font-semibold text-foreground">{action?.label ?? STATUS_LABELS[status]}</span>
+                      <span className="block font-semibold text-foreground">{action?.label ?? ORDER_STATUS_LABELS[status]}</span>
                       {action && <span className="block text-xs text-muted-foreground">{action.hint}</span>}
                     </span>
                   </span>
@@ -163,13 +196,13 @@ export function QuickStatusModal({ order, isOpen, onClose, onStatusUpdated }: Qu
           </div>
         )}
 
-        {!confirmCancel && (
+        {!target && (
           <div className="flex items-center justify-between">
             {canCancel ? (
               <Button
                 variant="ghost"
                 disabled={loadingStatus !== null}
-                onClick={() => setConfirmCancel(true)}
+                onClick={() => setAsking("cancelled")}
                 className="text-xs font-semibold text-red-600 hover:bg-red-50 hover:text-red-700"
               >
                 Cancel order

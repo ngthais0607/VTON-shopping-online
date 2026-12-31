@@ -19,6 +19,11 @@ beforeEach(() => {
 });
 afterEach(() => { axios.defaults.adapter = originalAdapter; vi.unstubAllEnvs(); });
 describe('HTTP contracts', () => {
+  it('sends the checkout idempotency key as a request header', async () => {
+    const api = await import('../lib/api');
+    await api.apiPost('/orders/checkout-cart', {}, {'Idempotency-Key': 'one-checkout'});
+    expect(requests[0].headers.get('Idempotency-Key')).toBe('one-checkout');
+  });
   it('uses the versioned API for origin-only configuration', async () => {
     const api = await import('../lib/api');
     await api.apiGet('/products');

@@ -71,7 +71,16 @@ describe("CartContext V2 (truelook_cart_v2)", () => {
     const { result } = renderHook(() => useCart(), { wrapper });
 
     expect(result.current.cartItems[0].product.currency).toBe(currency);
+    expect(result.current.cartItems[0].product.slug).toBe("ao-thun-classic-truelook");
     expect(result.current.totalAmount).toBe(500000);
+  });
+
+  it("does not increase a line beyond the checkout limit even with ample stock", () => {
+    swrMockData = [{...mockVariantItem, available_stock: 200}];
+    const { result } = renderHook(() => useCart(), { wrapper });
+    act(() => result.current.addToCart({productId: 1, variantId: 101}, 10));
+    act(() => result.current.updateQuantity(101, 100));
+    expect(result.current.cartItems[0].quantity).toBe(99);
   });
 
   it("starts empty and ignores deprecated 'fastapi_store_cart' localStorage key", () => {
@@ -173,6 +182,16 @@ describe("CartContext V2 (truelook_cart_v2)", () => {
 
     expect(result.current.cartItems[0].quantity).toBe(10);
     expect(result.current.totalCount).toBe(10);
+  });
+
+  it("respects a public variant's available stock before the first lookup completes", () => {
+    swrMockData = [];
+    const product = { id: 1, name: "Blue shirt", variants: [{ id: 101, available_stock: 2, is_active: true }] };
+    const { result } = renderHook(() => useCart(), { wrapper });
+    act(() => result.current.addToCart(product, 5, 101));
+    expect(result.current.totalCount).toBe(2);
+    act(() => result.current.updateQuantity(101, 4));
+    expect(result.current.totalCount).toBe(2);
   });
 
   it("clears cart completely on clearCart()", () => {

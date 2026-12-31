@@ -1,60 +1,79 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { Package, AlertCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { ProductVariant } from "@/lib/types";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 
+type Adjustment = { delta: number; reason: string } | { counted_quantity: number; reason: string };
+type Mode = "change" | "count";
+
 interface VariantStockDialogProps {
   variant: ProductVariant | null;
   isOpen: boolean;
   onClose: () => void;
-  onSubmit: (data: { stock_quantity: number; reason: string }) => void | Promise<void>;
-  isLoading?: boolean;
+  onSubmit: (data: Adjustment) => void | Promise<void>;
 }
 
-export function VariantStockDialog({
-  variant,
-  isOpen,
-  onClose,
-  onSubmit,
-  isLoading = false,
-}: VariantStockDialogProps) {
-  const [stockQuantity, setStockQuantity] = useState<number>(variant?.stock_quantity ?? 0);
+// The stored total includes every unit ever sold, so nobody can read it off a shelf.
+// Staff enter what they do know: how many units came or went, or how many are there.
+const MODES: { value: Mode; label: string; example: string }[] = [
+  { value: "change", label: "Add or remove", example: "Delivery, return, damaged items" },
+  { value: "count", label: "Shelf count", example: "What is in the shop right now" },
+];
+
+export function VariantStockDialog({ variant, isOpen, onClose, onSubmit }: VariantStockDialogProps) {
+  const [mode, setMode] = useState<Mode>("change");
+  const [quantity, setQuantity] = useState("");
   const [reason, setReason] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [isLoading, setIsLoading] = useState(false);
+  const submitting = useRef(false); // state updates are async, and a second click would add the units twice
 
   useEffect(() => {
-    if (variant) {
-      setStockQuantity(variant.stock_quantity ?? 0);
-      setReason("");
-      setError(null);
-    }
+    setMode("change");
+    setQuantity("");
+    setReason("");
+    setError(null);
   }, [variant, isOpen]);
 
   if (!isOpen || !variant) return null;
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!reason.trim()) {
-      setError("Please enter a reason for the stock adjustment.");
-      return;
-    }
-    const reservedPlusSold = (variant.reserved_quantity ?? 0) + (variant.sold_quantity ?? 0);
-    if (stockQuantity < reservedPlusSold) {
-      setError(
-        `New stock cannot be less than the reserved and sold quantity (${reservedPlusSold}).`
-      );
-      return;
-    }
+  const units = quantity.trim() === "" ? NaN : Number(quantity);
+  const available = variant.available_stock;
+  const availableAfter = mode === "change" && Number.isInteger(units) && units !== 0 ? available + units : null;
 
-    setError(null);
-    onSubmit({
-      stock_quantity: stockQuantity,
-      reason: reason.trim(),
-    });
+  const findProblem = (): string | null => {
+    if (!reason.trim()) return "Please enter a reason for the stock adjustment.";
+    if (mode === "count") {
+      return Number.isInteger(units) && units >= 0 ? null : "Enter the number of units you counted.";
+    }
+    if (availableAfter === null) return "Enter a whole number other than 0.";
+    if (availableAfter < 0) return `You can remove at most ${available} units. The others are reserved or sold.`;
+    return null;
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submitting.current) return;
+    const problem = findProblem();
+    setError(problem);
+    if (problem) return;
+
+    submitting.current = true;
+    setIsLoading(true);
+    try {
+      await onSubmit(
+        mode === "count"
+          ? { counted_quantity: units, reason: reason.trim() }
+          : { delta: units, reason: reason.trim() }
+      );
+    } finally {
+      submitting.current = false;
+      setIsLoading(false);
+    }
   };
 
   return (
@@ -67,7 +86,7 @@ export function VariantStockDialog({
               Adjust Variant Stock
             </DialogTitle>
           </div>
-          <DialogDescription>Update total stock and record the reason for the adjustment.</DialogDescription>
+          <DialogDescription>Record what changed on the shelf, and why.</DialogDescription>
         </DialogHeader>
 
         {/* Variant summary info */}
@@ -83,13 +102,12 @@ export function VariantStockDialog({
             </span>
           </div>
           <div className="flex justify-between pt-1 border-t border-border/60">
-            <span className="text-muted-foreground">Current stock:</span>
-            <span className="font-bold text-foreground">{variant.stock_quantity}</span>
+            <span className="text-muted-foreground">Available to sell:</span>
+            <span className="font-bold text-foreground">{available}</span>
           </div>
-          <div className="flex justify-between text-muted-foreground text-[11px]">
-            <span>Reserved: {variant.reserved_quantity} · Sold: {variant.sold_quantity}</span>
-            <span className="text-emerald-600 font-bold">Available: {variant.available_stock}</span>
-          </div>
+          <p className="text-muted-foreground text-[11px]">
+            {`${variant.stock_quantity} in total, with ${variant.reserved_quantity} reserved and ${variant.sold_quantity} already sold.`}
+          </p>
         </div>
 
         {error && (
@@ -100,20 +118,54 @@ export function VariantStockDialog({
         )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
+          <fieldset>
+            <legend className="text-xs font-bold text-foreground mb-1.5">What do you want to record?</legend>
+            <div className="grid grid-cols-2 gap-2">
+              {MODES.map(({ value, label, example }) => (
+                <label
+                  key={value}
+                  className="flex cursor-pointer items-start gap-2 rounded-md border border-border p-3 text-xs has-[:checked]:border-primary has-[:checked]:bg-primary/5"
+                >
+                  <input
+                    type="radio"
+                    name="stock-mode"
+                    value={value}
+                    checked={mode === value}
+                    onChange={() => { setMode(value); setQuantity(""); setError(null); }}
+                    className="mt-0.5 accent-primary"
+                  />
+                  <span>
+                    <span className="block font-semibold text-foreground">{label}</span>
+                    <span className="text-muted-foreground">{example}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+
           <div>
             <label htmlFor="stock-quantity" className="text-xs font-bold text-foreground block mb-1.5">
-              New stock
+              {mode === "count" ? "Units counted" : "Units to add or remove"}
             </label>
             <Input
               id="stock-quantity"
-              aria-label="New stock"
+              aria-describedby="stock-quantity-help"
               type="number"
-              min={0}
-              value={stockQuantity}
-              onChange={(e) => setStockQuantity(Math.max(0, parseInt(e.target.value) || 0))}
+              step={1}
+              min={mode === "count" ? 0 : undefined}
+              value={quantity}
+              onChange={(e) => setQuantity(e.target.value)}
               className="text-sm h-10 rounded-md"
               required
             />
+            <p id="stock-quantity-help" className="mt-1.5 text-[11px] text-muted-foreground">
+              {mode === "count"
+                ? "Count everything in the shop, including units set aside for orders that have not been shipped yet."
+                : "Use a minus sign to remove units, for example -2."}
+            </p>
+            {availableAfter !== null && availableAfter >= 0 && (
+              <p className="mt-1 text-[11px] font-semibold text-foreground">{`Available to sell afterwards: ${availableAfter}`}</p>
+            )}
           </div>
 
           <div>

@@ -23,10 +23,8 @@ beforeEach(() => {
 // ------------------------------------------------------------------ form schemas
 
 describe('register schema', () => {
-  const ok = { username: 'customer', email: 'c@example.com', password: 'longenough' };
+  const ok = { email: 'c@example.com', password: 'longenough' };
   it.each([
-    ['username too short', { username: 'ab' }],
-    ['blank username', { username: '' }],
     ['email without domain', { email: 'c@' }],
     ['email with spaces', { email: 'a b@example.com' }],
     ['empty email', { email: '' }],

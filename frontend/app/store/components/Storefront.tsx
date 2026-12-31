@@ -1,7 +1,8 @@
 "use client";
 import { useState, useRef, useEffect, Suspense } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
-import { updateCatalogQuery } from "@/lib/catalog-presentation";
+import { describeListing, updateCatalogQuery } from "@/lib/catalog-presentation";
+import { usePageTitle } from "@/hooks/use-page-title";
 import { useProducts } from "@/hooks/use-products";
 import { useCategoryOptions } from "@/hooks/use-categories";
 
@@ -10,6 +11,11 @@ import { HeroSection } from "./HeroSection";
 import { FeaturedProducts } from "./FeaturedProducts";
 import { Footer } from "./Footer";
 import { CategoryStories, EditorialStory, BrandValues, Newsletter, ProductRail } from "./LuxurySections";
+
+function BestSellers() {
+    const { products } = useProducts({ page: 1, pageSize: 8, sort_by: "sold_desc", is_active: true });
+    return <ProductRail products={products} />;
+}
 
 function StorefrontContent({ listing = false }: { listing?: boolean }) {
     const searchParams = useSearchParams();
@@ -25,7 +31,6 @@ function StorefrontContent({ listing = false }: { listing?: boolean }) {
         pendingQuery.current = next.slice(1);
         router.replace(next, {scroll: false});
     };
-    const { products: bestSellers } = useProducts({ page: 1, pageSize: 8, sort_by: "sold_desc", is_active: true });
 
     const pageSize = listing ? 12 : 4;
 
@@ -51,7 +56,10 @@ function StorefrontContent({ listing = false }: { listing?: boolean }) {
     const effectiveStockStatus = urlStock;
     const effectiveSortBy = urlSort || "latest";
     const effectiveSearch = urlSearch || "";
-    const selectedCategory = categories.find(category => category.id === effectiveCategoryId)?.name || "All";
+    const categoryName = categories.find(category => category.id === effectiveCategoryId)?.name;
+    const selectedCategory = categoryName || "All";
+    const shown = listing ? describeListing(new URLSearchParams(query), categoryName) : null;
+    usePageTitle(shown?.name, query);
 
     const { products, total: totalProducts, isLoading: loading, error: productsError, mutate: mutateProducts } = useProducts({
         page: currentPage,
@@ -75,7 +83,7 @@ function StorefrontContent({ listing = false }: { listing?: boolean }) {
 
     return (
         <div className="min-h-screen bg-background text-foreground antialiased font-sans flex flex-col">
-            <Header />
+            <Header current={shown?.menu} />
 
             <main className={listing ? "flex-1 pt-16 lg:pt-[106px]" : "flex-1"}>
                 {!listing && <><HeroSection /><CategoryStories /></>}
@@ -86,6 +94,7 @@ function StorefrontContent({ listing = false }: { listing?: boolean }) {
                     {categoriesLoading && <p role="status" className="mx-auto max-w-[1312px] px-5 pt-6 text-sm text-muted-foreground">Loading categories...</p>}
                     {!productsError && <FeaturedProducts
                         listing={listing}
+                        heading={shown?.name}
                         products={products}
                         loading={loading}
                         currentPage={currentPage}
@@ -109,7 +118,7 @@ function StorefrontContent({ listing = false }: { listing?: boolean }) {
                     />}
                 </div>
 
-                {!listing && <><EditorialStory /><ProductRail products={bestSellers} /><BrandValues /><Newsletter /></>}
+                {!listing && <><EditorialStory /><BestSellers /><BrandValues /><Newsletter /></>}
             </main>
 
             <Footer />

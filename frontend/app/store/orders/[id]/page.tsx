@@ -1,17 +1,17 @@
 "use client";
 
-import { useEffect, useState, use, useCallback } from "react";
+import { useEffect, useState, use, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
-import Image from "next/image";
 import { apiGet, apiPost, ApiError } from "@/lib/api";
 import { TrackingResponse } from "@/lib/types";
+import { AwaitingTransfer, TransferCode, TransferFields } from "@/components/store/vietqr-transfer";
+import { useVietQRDeadline } from "@/hooks/use-vietqr-deadline";
 import { Header } from "../../components/Header";
 import { Footer } from "../../components/Footer";
 import { 
   ArrowLeft, 
   CheckCircle2, 
   Clock, 
-  Copy, 
   Check, 
   RefreshCw, 
   AlertCircle, 
@@ -21,16 +21,20 @@ import {
 import { displayDate, formatCurrency } from "@/lib/utils";
 
 export default function OrderTrackingPage({ params }: { params: Promise<{ id: string }> }) {
-  const resolvedParams = use(params);
-  const orderId = resolvedParams.id;
+  const { id } = use(params);
+  return <OrderTracking key={id} orderId={id} />;
+}
+
+function OrderTracking({ orderId }: { orderId: string }) {
   const router = useRouter();
 
   const [order, setOrder] = useState<TrackingResponse | null>(null);
+  const paymentClosed = useVietQRDeadline(order);
+  const awaitingTransfer = order?.status === "pending" && !paymentClosed;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  const [copiedMemo, setCopiedMemo] = useState(false);
-  const [copiedAccount, setCopiedAccount] = useState(false);
+  const currentRequest = useRef<symbol | null>(null);
   const [reordering, setReordering] = useState(false);
   const [reorderError, setReorderError] = useState<string | null>(null);
 
@@ -47,22 +51,30 @@ export default function OrderTrackingPage({ params }: { params: Promise<{ id: st
   };
 
   const fetchTrackingData = useCallback(async () => {
+    // A manual refresh supersedes an older poll, even if the poll finishes last.
+    const request = Symbol();
+    currentRequest.current = request;
     setError(null);
     try {
       const data = await apiGet<TrackingResponse>(`/orders/track/${orderId}`);
-      setOrder(data);
+      if (currentRequest.current === request) setOrder(data);
     } catch (err) {
+      if (currentRequest.current !== request) return;
       if (err instanceof ApiError && err.status === 403) {setOrder(null);setError('You cannot access this order.');}
       else if (err instanceof ApiError && err.status === 404) {setOrder(null);setError('Order not found.');}
       else setError(err instanceof Error ? err.message : 'Unable to load order.');
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (currentRequest.current === request) {
+        currentRequest.current = null;
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [orderId]);
 
   useEffect(() => {
-    fetchTrackingData();
+    void fetchTrackingData();
+    return () => { currentRequest.current = null; };
   }, [fetchTrackingData]);
 
   // Auto-polling for pending orders every 5 seconds
@@ -70,22 +82,11 @@ export default function OrderTrackingPage({ params }: { params: Promise<{ id: st
     if (!order || order.status !== "pending") return;
 
     const interval = setInterval(() => {
-      fetchTrackingData();
+      if (!currentRequest.current) void fetchTrackingData();
     }, 5000);
 
     return () => clearInterval(interval);
   }, [order, fetchTrackingData]);
-
-  const handleCopy = (text: string, type: "memo" | "account") => {
-    navigator.clipboard.writeText(text);
-    if (type === "memo") {
-      setCopiedMemo(true);
-      setTimeout(() => setCopiedMemo(false), 2000);
-    } else {
-      setCopiedAccount(true);
-      setTimeout(() => setCopiedAccount(false), 2000);
-    }
-  };
 
   const getStatusBadge = (status: string) => {
     switch (status) {
@@ -97,7 +98,7 @@ export default function OrderTrackingPage({ params }: { params: Promise<{ id: st
         };
       case "pending":
         return {
-          label: "Awaiting VietQR Payment",
+          label: paymentClosed ? "Payment window closed" : "Awaiting VietQR Payment",
           color: "bg-amber-50 text-amber-800 border-amber-200",
           icon: <Clock className="w-4 h-4 text-amber-700" style={{ animationDuration: "4s" }} />
         };
@@ -160,7 +161,17 @@ export default function OrderTrackingPage({ params }: { params: Promise<{ id: st
               </div>
             </div>
             {(order.status === "expired" || order.status === "cancelled") && order.payment_method === "vietqr" && <div className="mb-6 flex flex-wrap items-center gap-4 border border-[#E8E3DB] bg-white p-4 text-sm"><p className="min-w-0 flex-1 text-[#6B6761]">This order is no longer open for payment. You can place it again with the same items and details; stock and prices are checked again.</p><button onClick={reorder} disabled={reordering} className="min-h-11 bg-[#1C1C1C] px-5 text-xs font-medium uppercase tracking-widest text-white hover:opacity-90 disabled:opacity-50">{reordering ? "Placing…" : "Order again"}</button>{reorderError && <p role="alert" className="w-full text-xs text-red-700">{reorderError}</p>}</div>}
-            {order.status === "pending" && <p role="status" className="mb-6 flex items-start gap-3 border border-amber-200 bg-amber-50 p-4 text-xs leading-6 text-amber-900"><Clock className="mt-1 h-4 w-4 shrink-0" />Awaiting administrator verification of your VietQR payment. Status refreshes every 5 seconds.</p>}
+            {awaitingTransfer && <div className="mb-6"><AwaitingTransfer expiresAt={order.expires_at} /></div>}
+            {order.status === "pending" && paymentClosed && <p role="status" className="mb-6 flex items-start gap-3 border border-amber-200 bg-amber-50 p-4 text-xs leading-6 text-amber-900">
+              <Clock className="mt-1 h-4 w-4 shrink-0" />
+              The payment deadline has passed. Do not transfer money. We are checking the order status.
+            </p>}
+            {awaitingTransfer && order.vietqr && <section className="mb-6 grid gap-8 border border-[#E8E3DB] bg-white p-5 sm:p-8 lg:grid-cols-[minmax(0,1fr)_320px]">
+              <div className="min-w-0"><div className="mb-4 flex items-center gap-2 text-[10px] uppercase tracking-[0.18em] text-[#1C1C1C]"><QrCode className="h-4 w-4" />VietQR Banking</div><h2 className="text-3xl font-medium tracking-tight" style={{ fontFamily: "var(--font-display)" }}>Bank transfer details</h2><p className="mb-6 mt-3 max-w-xl text-sm leading-7 text-[#6B6761]">Scan the code with your banking app, or copy these details. Keep the exact amount and payment memo. If your order is not marked as paid after the transfer, an administrator verifies it by hand.</p>
+                <TransferFields vietqr={order.vietqr} />
+              </div>
+              <TransferCode vietqr={order.vietqr} />
+            </section>}
             <section className="mb-6 border border-[#E8E3DB] bg-white p-5 sm:p-8">
               <div className="mb-7 flex items-center gap-3"><span className="font-mono text-xs text-[#1C1C1C]">01</span><h2 className="text-2xl font-medium tracking-tight" style={{ fontFamily: "var(--font-display)" }}>Order progress</h2></div>
               <ol className="grid gap-6 sm:grid-cols-4 sm:gap-5">{order.timeline.map(item => <li key={item.step} className="relative flex gap-4 sm:flex-col sm:gap-4">
@@ -168,16 +179,6 @@ export default function OrderTrackingPage({ params }: { params: Promise<{ id: st
                 <div className="border-t border-[#E8E3DB] pt-3"><h3 className={"text-sm font-medium leading-6 " + (item.completed ? "text-[#1C1C1C]" : "text-[#6B6761]")}>{item.title}</h3><p className="mt-1 text-xs leading-6 text-[#6B6761]">{item.description}</p></div>
               </li>)}</ol>
             </section>
-            {order.status === "pending" && order.vietqr && <section className="mb-6 grid gap-8 border border-[#E8E3DB] bg-white p-5 sm:p-8 lg:grid-cols-[minmax(0,1fr)_320px]">
-              <div className="min-w-0"><div className="mb-4 flex items-center gap-2 text-[10px] uppercase tracking-[0.18em] text-[#1C1C1C]"><QrCode className="h-4 w-4" />VietQR Banking</div><h2 className="text-3xl font-medium tracking-tight" style={{ fontFamily: "var(--font-display)" }}>Bank transfer details</h2><p className="mb-6 mt-3 max-w-xl text-sm leading-7 text-[#6B6761]">Scan with your banking app and use the exact amount and payment memo. An administrator verifies the transfer before updating your order.</p>
-                <dl className="divide-y divide-[#E8E3DB] border-y border-[#E8E3DB] text-sm">
-                  <div className="flex flex-wrap justify-between gap-3 py-4"><dt className="text-[#6B6761]">Bank</dt><dd className="font-medium">{order.vietqr.bank_name}</dd></div>
-                  <div className="flex flex-wrap items-center justify-between gap-3 py-3"><dt className="text-[#6B6761]">Account number</dt><dd className="flex min-w-0 items-center gap-2"><span className="break-all font-mono text-xs font-medium">{order.vietqr.account_no}</span><button onClick={() => handleCopy(order.vietqr!.account_no, "account")} title="Copy Account Number" aria-label="Copy Account Number" className="flex h-11 w-11 shrink-0 items-center justify-center text-[#1C1C1C] hover:bg-[#F1ECE4]">{copiedAccount ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}</button></dd></div>
-                  <div className="flex flex-wrap items-center justify-between gap-3 bg-[#F1ECE4] px-3 py-2 text-[#1C1C1C]"><dt className="text-xs font-medium">Payment memo</dt><dd className="flex min-w-0 items-center gap-2"><span className="break-all font-mono text-xs font-semibold">{order.vietqr.memo}</span><button onClick={() => handleCopy(order.vietqr!.memo, "memo")} title="Copy Transfer Memo" aria-label="Copy Transfer Memo" className="flex h-11 w-11 shrink-0 items-center justify-center hover:bg-white">{copiedMemo ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}</button></dd></div>
-                </dl>
-              </div>
-              <div className="flex flex-col items-center justify-center border border-[#E8E3DB] bg-[#FAF8F5] p-5 sm:p-8"><div className="relative aspect-square w-full max-w-56 border border-[#E8E3DB] bg-white"><Image src={order.vietqr.qr_url} alt="VietQR Payment Code" fill sizes="224px" unoptimized className="object-contain p-3" /></div><p className="mt-5 text-xs text-[#6B6761]">Transfer amount</p><strong className="mt-2 text-xl font-semibold text-[#1C1C1C]">{formatCurrency(order.total_amount, order.currency)}</strong></div>
-            </section>}
             <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,0.8fr)]">
               <section className="min-w-0 border border-[#E8E3DB] bg-white p-5 sm:p-8">
                 <div className="mb-6 flex items-center gap-3"><span className="font-mono text-xs text-[#1C1C1C]">02</span><h2 className="text-2xl font-medium tracking-tight" style={{ fontFamily: "var(--font-display)" }}>Order items</h2></div>
@@ -187,6 +188,11 @@ export default function OrderTrackingPage({ params }: { params: Promise<{ id: st
                 </div>)}</div> : <div className="flex flex-wrap justify-between gap-3"><div><h3 className="font-medium">{order.product_name || "Order items"}</h3><p className="mt-2 text-xs text-[#6B6761]">Quantity: {order.quantity ?? 1}</p></div><span className="text-sm font-semibold">{formatCurrency(order.total_amount, order.currency)}</span></div>}
               </section>
               <aside className="min-w-0 border border-[#E8E3DB] bg-white">
+                {order.payment_status === "paid" && (
+                  <div className="flex justify-between border-b border-[#E8E3DB] px-5 py-4 text-sm sm:px-7">
+                    <span>Payment</span><strong className="text-emerald-800">Paid</strong>
+                  </div>
+                )}
                 <div className="p-5 sm:p-7"><h2 className="mb-6 text-2xl font-medium tracking-tight" style={{ fontFamily: "var(--font-display)" }}>Order summary</h2><dl className="space-y-4 text-sm"><div className="flex flex-wrap justify-between gap-2"><dt className="text-[#6B6761]">Method</dt><dd className="font-medium">{order.payment_method === "cod" ? "Cash on delivery" : "VietQR Banking"}</dd></div><div className="flex flex-wrap items-end justify-between gap-3 border-t border-[#E8E3DB] pt-5"><dt className="font-medium">Total</dt><dd className="text-2xl font-semibold tracking-tight">{formatCurrency(order.total_amount, order.currency)}</dd></div></dl></div>
                 {(order.customer_name || order.customer_phone) && <div className="space-y-2 border-t border-[#E8E3DB] bg-[#FAF8F5] p-5 sm:p-7"><h3 className="mb-3 text-[10px] font-medium uppercase tracking-[0.18em] text-[#6B6761]">Recipient</h3><p className="break-words text-sm font-medium">{order.customer_name}</p><p className="text-sm text-[#6B6761]">{order.customer_phone}</p></div>}
               </aside>

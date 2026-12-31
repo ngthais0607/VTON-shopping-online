@@ -13,7 +13,8 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { Badge } from '@/components/ui/badge';
+import { ErrorNotice } from '@/components/admin/error-notice';
+import { ToneBadge } from '@/components/admin/status-badge';
 import {
   BarChart3,
   CheckCircle2,
@@ -45,14 +46,8 @@ export default function Dashboard() {
           title="Dashboard"
           subtitle="Welcome back! Here&apos;s your ecommerce overview."
         />
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 flex flex-col items-center justify-center space-y-4">
-          <div role="alert" className="text-red-500 font-semibold text-lg">{error.message}</div>
-          <button
-            onClick={() => loadData()}
-            className="px-6 py-2.5 bg-primary text-white rounded font-medium hover:bg-primary active:bg-primary/90 transition-all shadow-none"
-          >
-            Retry
-          </button>
+        <main className="flex-1 p-4 sm:p-6 lg:p-8">
+          <ErrorNotice message={error.message} onRetry={() => loadData()} />
         </main>
       </div>
     );
@@ -148,9 +143,9 @@ export default function Dashboard() {
                       {product.reserved_quantity}
                     </TableCell>
                     <TableCell>
-                      <Badge variant="outline" className="border-orange-200 bg-orange-50 text-orange-700">
-                        Low Stock
-                      </Badge>
+                      {product.is_active === false ? <ToneBadge tone="slate">Inactive</ToneBadge>
+                        : product.available_stock <= 0 ? <ToneBadge tone="red">Sold out</ToneBadge>
+                        : <ToneBadge tone="amber">Low Stock</ToneBadge>}
                     </TableCell>
                   </TableRow>
                 ))}

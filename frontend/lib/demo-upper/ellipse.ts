@@ -44,7 +44,7 @@ export function solveSuperellipse(
   exponent = TORSO_EXPONENT,
   segments = RING_SEGMENTS,
 ): SolvedSection {
-  if (!(perimeterCm > 0) || !(depthRatio > 0)) throw new Error("Chu vi và tỉ lệ sâu phải dương");
+  if (!(perimeterCm > 0) || !(depthRatio > 0)) throw new Error("Perimeter and depth ratio must be positive");
   const unit = polygonPerimeter(superellipseRadii(1, depthRatio, exponent, segments));
   const a = perimeterCm / unit;
   const b = a * depthRatio;

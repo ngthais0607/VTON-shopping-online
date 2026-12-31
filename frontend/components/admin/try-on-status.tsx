@@ -9,6 +9,8 @@ interface Eligibility {
 }
 
 const REASONS: Record<string, string> = {
+  vton_disabled: "Virtual try-on is turned off on the server (VTON_ENABLED).",
+  product_hidden: "The photo and category are ready. Shoppers will see the button once the product is Active and has at least one active variant.",
   disabled_by_admin: "Switched off for this product. Tick \"Offer virtual try-on\" and save to turn it back on.",
   category_unsupported: "This category has no try-on mapping. Use Tops, Outerwear, Bottoms or Dresses & skirts.",
   cloth_type_disabled: "This garment type is turned off on the server (VTON_CLOTH_TYPES).",

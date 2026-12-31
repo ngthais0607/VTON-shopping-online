@@ -5,6 +5,7 @@ import { useCategoryOptions } from '@/hooks/use-categories';
 import { PaginationControls } from '@/components/pagination-controls';
 import { Category } from "@/lib/types";
 
+import { ErrorNotice } from "@/components/admin/error-notice";
 import { Header } from "@/components/header";
 import { Card } from "@/components/ui/card";
 import {
@@ -57,6 +58,8 @@ export default function CategoriesPage() {
     `${category.name} ${category.slug || ""}`.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())
   );
   const total = filtered.length;
+  // Nothing was received: the page must not claim there are zero categories.
+  const failed = !!error && !loading && allCategories.length === 0;
   const categories = filtered.slice((page - 1) * 20, page * 20);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -168,7 +171,7 @@ export default function CategoriesPage() {
             <Input id="category-search" type="search" placeholder="Search categories..." value={search} onChange={event => { setSearch(event.target.value); setPage(1); }} />
           </div>
           {(search || group != null) && <Button variant="ghost" onClick={() => { setSearch(""); setGroup(null); setPage(1); }}>Clear filters</Button>}
-          <p className="text-sm text-muted-foreground sm:ml-auto sm:mr-3" aria-live="polite">{total} of {allCategories.length} categories</p>
+          <p className="text-sm text-muted-foreground sm:ml-auto sm:mr-3" aria-live="polite">{loading || failed ? "—" : `${total} of ${allCategories.length}`} categories</p>
           <div className="flex justify-end">
           <Dialog
             open={createDialogOpen}
@@ -305,9 +308,10 @@ export default function CategoriesPage() {
           </Dialog>
           </div>
         </div>
-        {(error || (actionError && !createDialogOpen && !deleteCategory)) && <p role="alert" className="text-sm text-rose-600">{actionError || error?.message}<button onClick={()=>mutate()}>Retry</button></p>}
+        {error && <ErrorNotice message={error.message} onRetry={() => mutate()} />}
+        {actionError && !createDialogOpen && !deleteCategory && <ErrorNotice message={actionError} />}
         {total > 20 && <PaginationControls page={page} pageSize={20} total={total} onPageChange={setPage} disabled={loading}/>}
-        {loading ? (
+        {failed ? null : loading ? (
           <Card className="p-8 text-center text-muted-foreground">
             Loading categories...
           </Card>

@@ -68,7 +68,7 @@ describe("FashionFilters", () => {
     expect(mockReplace).toHaveBeenCalledWith("?stock_status=in_stock", { scroll: false });
   });
 
-  it("resets all active filters when clicking Đặt lại", () => {
+  it("resets all active filters when clicking Clear all", () => {
     mockSearchParams = new URLSearchParams("gender=male&size=M&brand=TrueLook");
     render(<FashionFilters />);
 

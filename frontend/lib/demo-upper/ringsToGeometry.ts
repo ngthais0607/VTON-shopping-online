@@ -28,9 +28,9 @@ export function ringPoint(ring: Ring3D, i: number): Vec3 {
  * Đầu vào tính bằng cm, đầu ra tính bằng mét.
  */
 export function ringsToGeometry(rings: readonly Ring3D[], options: RingsToGeometryOptions = {}): BufferGeometry {
-  if (rings.length < 2) throw new Error("Cần ít nhất 2 vòng");
+  if (rings.length < 2) throw new Error("At least 2 rings are required");
   const n = rings[0].radii.length;
-  if (rings.some((r) => r.radii.length !== n)) throw new Error("Các vòng phải cùng số điểm");
+  if (rings.some((r) => r.radii.length !== n)) throw new Error("All rings must have the same number of points");
   const { capStart = false, capEnd = false, colors } = options;
 
   const positions: number[] = [];

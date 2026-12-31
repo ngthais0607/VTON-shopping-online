@@ -9,7 +9,7 @@ export const metadata: Metadata = {
     default: 'TrueLook | Premium E-Commerce',
     template: '%s | TrueLook'
   },
-  description: 'TrueLook - Trải nghiệm mua sắm trực tuyến cao cấp',
+  description: 'TrueLook - A premium online shopping experience',
   generator: 'v0.app',
   icons: {
     icon: [

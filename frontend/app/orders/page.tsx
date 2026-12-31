@@ -6,9 +6,10 @@ import { displayDate,formatCurrency } from '@/lib/utils';
 import { Edit2,Eye } from "lucide-react";
 import { useEffect,useState } from "react";
 
+import { ErrorNotice } from "@/components/admin/error-notice";
+import { StatusBadge } from "@/components/admin/status-badge";
 import { Header } from "@/components/header";
 import { PaginationControls } from '@/components/pagination-controls';
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import {
@@ -27,52 +28,18 @@ TableHeader,
 TableRow,
 } from "@/components/ui/table";
 import { useOrders } from "@/hooks/use-orders";
+import { getAdminStatus } from "@/lib/order-status";
 import { Order } from "@/lib/types";
 
 import { ExportCSVButton } from "./components/export-csv-button";
 import { getNextStatuses,QuickStatusModal } from "./components/quick-status-modal";
 
-function getStatusColor(status: string) {
-  switch (status?.toLowerCase()) {
-    case "paid":
-    case "completed":
-      return "bg-emerald-50 text-emerald-700 border-emerald-200";
-    case "pending":
-      return "bg-amber-50 text-amber-700 border-amber-200";
-    case "confirmed":
-    case "shipped":
-      return "bg-blue-50 text-blue-700 border-blue-200";
-    case "delivered":
-      return "bg-emerald-50 text-emerald-700 border-emerald-200";
-    case "cancelled":
-      return "bg-rose-50 text-rose-700 border-rose-200";
-    case "expired":
-      return "bg-secondary text-muted-foreground border-border";
-    default:
-      return "bg-background text-foreground border-border";
-  }
-}
-
-function getPaymentStatusColor(status: string) {
-  switch (status?.toLowerCase()) {
-    case "completed":
-    case "paid":
-      return "bg-emerald-100 text-emerald-800 border-emerald-300";
-    case "pending":
-      return "bg-amber-100 text-amber-800 border-amber-300";
-    case "failed":
-    case "expired":
-    case "cancelled":
-      return "bg-rose-100 text-rose-800 border-rose-300";
-    default:
-      return "bg-secondary text-foreground border-border";
-  }
-}
-
 export default function OrdersPage() {
   const [page, setPage] = useState(1);
   const { orders, total, error, isLoading: loading, mutate } = useOrders({page});
   useEffect(() => { if (!loading && !error && page > 1 && orders.length === 0) setPage(page - 1); }, [loading, error, page, orders.length]);
+  // Nothing was received: the page must not claim there are zero orders.
+  const failed = !!error && !loading && orders.length === 0;
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [viewDialogOpen, setViewDialogOpen] = useState(false);
   const [statusDialogOpen, setStatusDialogOpen] = useState(false);
@@ -83,13 +50,13 @@ export default function OrdersPage() {
 
       <main className="flex-1 p-4 sm:p-6 lg:p-8">
         <div className="flex flex-wrap justify-between items-center gap-3 mb-4">
-          <h2 className="text-lg font-bold text-foreground">All Orders ({total})</h2>
+          <h2 className="text-lg font-bold text-foreground">All Orders ({loading || failed ? "—" : total})</h2>
           <ExportCSVButton orders={orders} />
         </div>
 
-        {error && <p role="alert">{error.message}<button onClick={()=>mutate()}>Retry</button></p>}
-        <PaginationControls page={page} pageSize={10} total={total} onPageChange={setPage} disabled={loading}/>
-        {loading ? (
+        {error && <ErrorNotice message={error.message} onRetry={() => mutate()} />}
+        {!failed && <PaginationControls page={page} pageSize={10} total={total} onPageChange={setPage} disabled={loading}/>}
+        {failed ? null : loading ? (
           <Card className="p-8 text-center text-muted-foreground">
             <span className="flex items-center justify-center gap-2">
               <span className="h-5 w-5 animate-spin rounded-full border-2 border-border border-t-primary" />
@@ -134,14 +101,9 @@ export default function OrdersPage() {
                         {formatCurrency(orderTotal, order.currency)}
                       </TableCell>
                       <TableCell>
-                        <Badge
-                          variant="outline"
-                          className={`capitalize font-medium ${getStatusColor(order.status)}`}
-                        >
-                          {order.status}
-                        </Badge>
+                        <StatusBadge status={order.status} />
                         <div className="mt-1 text-xs text-muted-foreground whitespace-nowrap">
-                          {order.payment_method === "cod" ? "COD" : "VietQR"} · <span className="capitalize">{order.payment_status}</span>
+                          {order.payment_method === "cod" ? "COD" : "VietQR"} · <span>{getAdminStatus(order.payment_status).label}</span>
                         </div>
                       </TableCell>
                       <TableCell>
@@ -180,7 +142,7 @@ export default function OrdersPage() {
 
       {/* VIEW ORDER DETAILS DIALOG */}
       <Dialog open={viewDialogOpen} onOpenChange={setViewDialogOpen}>
-        <DialogContent className="admin-dialog max-w-md">
+        <DialogContent className="admin-dialog max-h-[90dvh] max-w-md overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Order #{selectedOrder?.id} Details</DialogTitle>
             <DialogDescription>
@@ -189,6 +151,19 @@ export default function OrdersPage() {
           </DialogHeader>
           {selectedOrder && (
             <div className="space-y-4 pt-2">
+              <section aria-labelledby="deliver-to" className="rounded bg-background p-4 border text-sm space-y-1 [overflow-wrap:anywhere]">
+                <h4 id="deliver-to" className="text-xs font-semibold text-muted-foreground uppercase">Deliver to</h4>
+                <p className="font-medium text-foreground">{selectedOrder.customer_name}</p>
+                <p className="text-foreground">{selectedOrder.customer_phone}</p>
+                <p className="whitespace-pre-line text-foreground">{selectedOrder.shipping_address}</p>
+                {selectedOrder.notes && (
+                  <div className="border-t pt-2 mt-2">
+                    <span className="block text-xs text-muted-foreground">Customer note</span>
+                    <p className="whitespace-pre-line text-foreground">{selectedOrder.notes}</p>
+                  </div>
+                )}
+              </section>
+
               <div className="rounded bg-background p-4 border text-sm space-y-2">
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Customer ID:</span>
@@ -240,15 +215,11 @@ export default function OrdersPage() {
                 <div className="grid grid-cols-2 gap-2 text-sm">
                   <div className="p-3 rounded border bg-background">
                     <div className="text-xs text-muted-foreground mb-1">Order Status</div>
-                    <Badge variant="outline" className={`capitalize ${getStatusColor(selectedOrder.status)}`}>
-                      {selectedOrder.status}
-                    </Badge>
+                    <StatusBadge status={selectedOrder.status} />
                   </div>
                   <div className="p-3 rounded border bg-background">
                     <div className="text-xs text-muted-foreground mb-1">Payment Status</div>
-                    <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium border capitalize ${getPaymentStatusColor(selectedOrder.payment_status)}`}>
-                      {selectedOrder.payment_status}
-                    </span>
+                    <StatusBadge status={selectedOrder.payment_status} />
                   </div>
                 </div>
               </div>

@@ -168,3 +168,11 @@ it('supports silent refresh via exported silentRefresh helper', async () => {
   expect(refreshed).toBe('silent-refreshed');
   expect(session.getAccessToken()).toBe('silent-refreshed');
 });
+
+it('tells a session that is over from a server that could not answer', async () => {
+  const api = await import('../lib/api');
+  axios.defaults.adapter = async config => result(config, {}, 401);
+  expect(await api.silentRefresh()).toBeNull();
+  axios.defaults.adapter = async config => result(config, { error: 'Rate limit exceeded: 30 per 1 minute' }, 429);
+  await expect(api.silentRefresh()).rejects.toMatchObject({ status: 429, message: 'Too many requests. Please wait a minute and try again.' });
+});

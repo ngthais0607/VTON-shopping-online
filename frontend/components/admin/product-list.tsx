@@ -139,7 +139,7 @@ export function AdminProductList({
                       <TableCell>
                         <DropdownMenu>
                           <DropdownMenuTrigger asChild>
-                            <Button variant="ghost" size="sm">
+                            <Button variant="ghost" size="sm" aria-label={`Actions for ${product.name}`}>
                               <MoreVertical className="w-4 h-4" />
                             </Button>
                           </DropdownMenuTrigger>
@@ -184,7 +184,7 @@ export function AdminProductList({
               </div>
               <div className="flex items-center gap-4">
                 <Select value={pageSize.toString()} onValueChange={(val) => onPageSizeChange(parseInt(val))}>
-                  <SelectTrigger className="w-20 h-9">
+                  <SelectTrigger aria-label="Products per page" className="w-20 h-9">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -302,7 +302,7 @@ export function AdminProductList({
                     </Button>
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
-                        <Button size="sm" variant="outline">
+                        <Button size="sm" variant="outline" aria-label={`Actions for ${product.name}`}>
                           <MoreVertical className="w-4 h-4" />
                         </Button>
                       </DropdownMenuTrigger>
@@ -342,7 +342,7 @@ export function AdminProductList({
               </div>
               <div className="flex items-center gap-4">
                 <Select value={pageSize.toString()} onValueChange={(val) => onPageSizeChange(parseInt(val))}>
-                  <SelectTrigger className="w-20 h-9">
+                  <SelectTrigger aria-label="Products per page" className="w-20 h-9">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>

@@ -85,7 +85,21 @@ test('real MinIO image is reachable directly and through Next optimization', asy
   expect(dimensions.height).toBeGreaterThan(0);
 });
 
-test('Quick Buy selects a variant before adding it and self-hosted pages skip Vercel Analytics', async ({ page, request }) => {
+test('an unknown address keeps the shop header and a way back', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  for (const address of ['/store/no-such-page', '/no-such-page']) {
+    expect((await page.goto(address))?.status()).toBe(404);
+    await expect(page.getByRole('heading', { name: 'Page not found' })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'TrueLook home' })).toBeVisible();
+    await expect(page).toHaveURL(address);
+  }
+  await page.getByRole('link', { name: 'Back to store', exact: true }).click();
+  await expect(page).toHaveURL('/store');
+  expect(errors).toEqual([]);
+});
+
+test('Choose options asks for a variant before adding it and self-hosted pages skip Vercel Analytics', async ({ page, request }) => {
   const catalogResponse = await request.get(`${api}/products?limit=1`);
   expect(catalogResponse.status()).toBe(200);
   const product = (await catalogResponse.json()).items[0];
@@ -94,13 +108,14 @@ test('Quick Buy selects a variant before adding it and self-hosted pages skip Ve
   page.on('request', request => {
     if (request.url().includes('/_vercel/insights/')) analyticsRequests.push(request.url());
   });
+  const bag = () => page.evaluate(() => JSON.parse(localStorage.getItem('truelook_cart_v2') || '[]'));
   await page.goto('/store');
-  await page.getByRole('button', { name: 'Quick Buy', exact: true }).first().click();
+  await page.getByRole('button', { name: `Choose options for ${product.name}`, exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/store/products/${product.slug}$`));
-  await expect(page.getByRole('button', { name: /^Purchase ·/ })).toHaveCount(0);
   await page.getByRole('button', { name: 'Size M', exact: true }).click();
+  expect(await bag()).toEqual([]); // Only "Add to bag" may put the product in the bag.
   await page.getByRole('button', { name: 'Add to bag', exact: true }).click();
-  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('truelook_cart_v2') || '[]'))).toEqual([
+  await expect.poll(bag).toEqual([
     { variantId: expect.any(Number), productId: product.id, quantity: 1 },
   ]);
   expect(analyticsRequests).toEqual([]);

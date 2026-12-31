@@ -20,3 +20,13 @@ export function updateCatalogQuery(query: string, updates: Record<string, string
   next.delete('offset'); next.delete('page');
   return '?' + next.toString();
 }
+export const genderLabels: Record<string, string> = { male: 'Men', female: 'Women', kids: 'Kids', unisex: 'Unisex' };
+/** What a listing shows, in the words of the menu and the categories, and the menu item it belongs to. */
+export function describeListing(query: URLSearchParams, category?: string): { name: string; menu?: string } {
+  const gender = genderLabels[query.get('gender') ?? ''];
+  const sale = query.get('on_sale') === 'true' ? 'Sale' : undefined;
+  const search = query.get('search');
+  const filters = [gender, category && categoryLabel(category), sale].filter(Boolean).join(' · ');
+  const newest = !search && !filters && query.get('sort') === 'latest' ? 'New In' : undefined;
+  return { name: search ? `Results for “${search}”` : filters || newest || 'Collection', menu: gender ?? sale ?? newest };
+}
