@@ -6,11 +6,11 @@ from decimal import Decimal
 
 from sqlalchemy.orm import Session
 
+from app.core.money import to_vnd_amount
 from app.features.orders.constants import OrderPaymentMethod, OrderStatus
 from app.features.orders.model import Order
 from app.features.users.model import User
 from app.integrations.email import EmailSender
-from app.integrations.vietqr import to_vnd_amount
 
 logger = logging.getLogger(__name__)
 
@@ -86,8 +86,8 @@ async def send_order_confirmation_email(
             "status": _STATUS_LABELS[OrderStatus(order.status)],
             # Payment instructions only for an order that is still waiting for payment:
             # it may have moved on while this email was queued.
-            "transfer_deadline": _vietnam_time(order.expires_at)
-            if order.payment_method == OrderPaymentMethod.VIETQR.value
+            "pay_before": _vietnam_time(order.expires_at)
+            if order.payment_method == OrderPaymentMethod.STRIPE.value
             and order.status == OrderStatus.PENDING.value
             and order.expires_at
             else None,

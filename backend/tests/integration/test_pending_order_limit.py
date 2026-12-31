@@ -1,4 +1,4 @@
-"""Two checkouts competing for a buyer's last pending VietQR slot."""
+"""Checkouts of one buyer at the same moment: the last unpaid slot, and repeats."""
 
 import os
 from concurrent.futures import ThreadPoolExecutor
@@ -18,6 +18,7 @@ from app.features.orders.service import MAX_OPEN_PENDING_ORDERS, checkout_cart
 from app.features.products.model import Product
 from app.features.products.variant_model import ProductVariant
 from app.features.users.model import User
+from tests.order_helpers import FakeStripe
 
 pytestmark = pytest.mark.integration
 
@@ -44,7 +45,7 @@ def pending_cart():
                     product=Product(
                         name=f"Pending {i} {suffix}",
                         slug=f"pending-{i}-{suffix}",
-                        price=100,
+                        price=100_000,
                         currency="VND",
                         is_active=True,
                     ),
@@ -83,9 +84,11 @@ def place(db, buyer, variant_id):
         customer_name="Pending Buyer",
         customer_phone="0912345678",
         shipping_address="123 Checkout Street",
-        payment_method="vietqr",
+        payment_method="stripe",
     )
-    checkout_cart(db, buyer, command, AsyncMock(), BackgroundTasks())
+    checkout_cart(
+        db, buyer, command, AsyncMock(), BackgroundTasks(), gateway=FakeStripe()
+    )
 
 
 def test_different_buyers_can_insert_their_first_pending_orders_together(pending_cart):
@@ -109,11 +112,12 @@ def test_different_buyers_can_insert_their_first_pending_orders_together(pending
             assert db.query(Order).filter_by(user_id=uid, status="pending").count() == 1
 
 
-@pytest.mark.parametrize("method", ["cod", "vietqr"])
+@pytest.mark.parametrize("method", ["cod", "stripe"])
 def test_concurrent_checkout_retries_create_one_order(pending_cart, method):
     sessions, buyer_ids, variant_ids = pending_cart
     user_id, variant_id = buyer_ids[0], variant_ids[0]
     ready = Barrier(2)
+    stripe = FakeStripe()
     command = CheckoutCommand(
         items=[{"variant_id": variant_id, "quantity": 1}],
         customer_name="Retry Buyer",
@@ -130,21 +134,31 @@ def test_concurrent_checkout_retries_create_one_order(pending_cart, method):
             ready.wait(timeout=15)
             tasks = BackgroundTasks()
             result = checkout_cart(
-                db, buyer, command, AsyncMock(), tasks, idempotency_key="same-key"
+                db,
+                buyer,
+                command,
+                AsyncMock(),
+                tasks,
+                gateway=stripe,
+                idempotency_key="same-key",
             )
-            return result.orders[0].id, bool(tasks.tasks)
+            return result.orders[0].id, result.checkout_url, bool(tasks.tasks)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         futures = [pool.submit(retry) for _ in range(2)]
         outcomes = [f.result(timeout=30) for f in futures]
-    assert outcomes[0][0] == outcomes[1][0]
-    assert sum(scheduled for _, scheduled in outcomes) == 1
+    # The same order, and for a card the same payment page.
+    assert outcomes[0][:2] == outcomes[1][:2]
+    assert bool(outcomes[0][1]) == (method == "stripe")
+    assert sum(scheduled for _, _, scheduled in outcomes) == 1
     with sessions() as db:
-        assert db.query(Order).filter_by(user_id=user_id).one().id == outcomes[0][0]
+        order = db.query(Order).filter_by(user_id=user_id).one()
+        assert order.id == outcomes[0][0]
+        assert len(order.payments) == int(method == "stripe")
         assert db.get(ProductVariant, variant_id).reserved_quantity == 1
 
 
-def test_concurrent_vietqr_checkouts_share_one_remaining_slot(pending_cart):
+def test_concurrent_card_checkouts_share_one_remaining_slot(pending_cart):
     sessions, buyer_ids, variant_ids = pending_cart
     user_id = buyer_ids[0]
     barrier = Barrier(2)

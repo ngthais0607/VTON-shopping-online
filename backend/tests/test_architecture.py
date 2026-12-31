@@ -6,7 +6,7 @@ import pytest
 BACKEND_ROOT = Path(__file__).parents[1]
 APP_ROOT = BACKEND_ROOT / "app"
 ROUTER_FILES = tuple(sorted((APP_ROOT / "features").glob("**/router.py")))
-FORBIDDEN_ROUTER_VENDOR_ROOTS = {"aiosmtplib", "arq", "minio"}
+FORBIDDEN_ROUTER_VENDOR_ROOTS = {"aiosmtplib", "arq", "minio", "stripe"}
 
 
 def _parse(path: Path) -> ast.Module:

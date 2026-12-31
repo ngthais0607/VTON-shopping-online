@@ -2,8 +2,10 @@ from enum import Enum
 
 
 class OrderPaymentMethod(str, Enum):
-    VIETQR = "vietqr"
+    STRIPE = "stripe"
     COD = "cod"
+    # Bank transfers, before card payment. Only old orders have it.
+    VIETQR = "vietqr"
 
 
 class OrderStatus(str, Enum):
@@ -16,13 +18,13 @@ class OrderStatus(str, Enum):
     EXPIRED = "expired"
 
 
-# "pending" is no longer written, but orders may still hold such a receipt and close it.
 PAYMENT_STATUSES = (
-    "pending",
+    "pending",  # a card payment page that can still take money
     "paid",
     "expired",
     "cancelled",
     "late_payment",
     "duplicate_payment",
     "amount_mismatch",
+    "refunded",
 )

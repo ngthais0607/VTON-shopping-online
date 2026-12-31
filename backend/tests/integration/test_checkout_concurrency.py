@@ -15,6 +15,7 @@ from app.features.orders.service import InsufficientStockError, checkout_cart
 from app.features.products.model import Product
 from app.features.products.variant_model import ProductVariant
 from app.features.users.model import User
+from tests.order_helpers import FakeStripe
 
 pytestmark = pytest.mark.integration
 
@@ -37,7 +38,7 @@ def test_checkout_final_unit_cannot_be_oversold():
     product = Product(
         name=f"Final unit {suffix}",
         slug=f"final-unit-{suffix}",
-        price=100,
+        price=100_000,
         currency="VND",
         is_active=True,
     )
@@ -66,7 +67,7 @@ def test_checkout_final_unit_cannot_be_oversold():
         customer_name="Concurrent Buyer",
         customer_phone="0912345678",
         shipping_address="123 Concurrency Street",
-        payment_method="vietqr",
+        payment_method="stripe",
     )
     barrier = Barrier(2)
 
@@ -81,6 +82,7 @@ def test_checkout_final_unit_cannot_be_oversold():
                 checkout,
                 AsyncMock(),
                 background_tasks=BackgroundTasks(),
+                gateway=FakeStripe(),
             )
             return "success"
         except InsufficientStockError:
@@ -124,14 +126,14 @@ def test_multi_item_checkout_atomicity_under_concurrency():
     product_a = Product(
         name=f"Limited item {suffix}",
         slug=f"limited-item-{suffix}",
-        price=50,
+        price=50_000,
         currency="VND",
         is_active=True,
     )
     product_b = Product(
         name=f"Abundant item {suffix}",
         slug=f"abundant-item-{suffix}",
-        price=30,
+        price=30_000,
         currency="VND",
         is_active=True,
     )
@@ -174,7 +176,7 @@ def test_multi_item_checkout_atomicity_under_concurrency():
         customer_name="Multi Item Buyer",
         customer_phone="0987654321",
         shipping_address="456 Multi Cart Ave",
-        payment_method="vietqr",
+        payment_method="stripe",
     )
     barrier = Barrier(2)
 
@@ -189,6 +191,7 @@ def test_multi_item_checkout_atomicity_under_concurrency():
                 checkout,
                 AsyncMock(),
                 background_tasks=BackgroundTasks(),
+                gateway=FakeStripe(),
             )
             return "success"
         except InsufficientStockError:

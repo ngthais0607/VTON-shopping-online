@@ -20,14 +20,10 @@ os.environ["MINIO_EXTERNAL_URL"] = ""
 # Never let a test reach the real try-on app.
 os.environ["VTON_FASHN_URL"] = "http://fashn.invalid/fashn-vton-1-5"
 os.environ["VTON_HF_TOKEN"] = ""
-os.environ["VIETQR_BANK_ID"] = "MB"
-os.environ["VIETQR_BANK_NAME"] = "MB Bank (Ngan hang Quan doi)"
-os.environ["DEMO_AUTO_PAY_SECONDS"] = (
-    "0"  # a local .env must not leak demo behaviour into tests
-)
-os.environ["VIETQR_ACCOUNT_NO"] = "0000000000"
-os.environ["VIETQR_ACCOUNT_NAME"] = "TRUELOOK"
-os.environ["VIETQR_WEBHOOK_SECRET"] = "test-webhook-secret-32-chars-long-abc"
+# A developer's sandbox key must not leak into tests: without one, nothing calls Stripe.
+os.environ["STRIPE_SECRET_KEY"] = ""
+os.environ["STRIPE_WEBHOOK_SECRET"] = ""
+os.environ["STOREFRONT_URL"] = "http://localhost:3000"
 # backend/.env points at a developer's running shop, whose worker runs every job tests queue.
 # Only CI brings a disposable Redis of its own.
 if os.environ.get("GITHUB_ACTIONS") != "true":
@@ -38,7 +34,9 @@ if os.environ.get("GITHUB_ACTIONS") != "true":
 from app.core.database import Base, get_db
 from app.features.users.model import User
 from app.integrations.storage import get_product_storage
+from app.integrations.stripe_checkout import get_payment_gateway
 from app.main import app
+from tests.order_helpers import FakeStripe
 
 # Sử dụng database sqlite tạm thời cho test
 SQLALCHEMY_DATABASE_URL = "sqlite:///./test.db"
@@ -148,7 +146,12 @@ def product_storage():
 
 
 @pytest.fixture
-def client(db_session, product_storage):
+def fake_stripe():
+    return FakeStripe()
+
+
+@pytest.fixture
+def client(db_session, product_storage, fake_stripe):
     # Ghi đè database dependency để sử dụng Database Test Session
     def override_get_db():
         try:
@@ -160,6 +163,7 @@ def client(db_session, product_storage):
 
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_product_storage] = lambda: product_storage
+    app.dependency_overrides[get_payment_gateway] = lambda: fake_stripe
     app.state.product_storage = product_storage
     with TestClient(app) as c:
         yield c

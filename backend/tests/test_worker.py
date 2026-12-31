@@ -1,6 +1,6 @@
-import asyncio
 import copy
 import logging
+import threading
 import unittest.mock
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -10,8 +10,7 @@ import pytest
 from arq.worker import Worker
 
 from app import vton_worker, worker
-from app.features.orders.model import Order, OrderItem
-from app.features.products.model import Product
+from app.features.orders.model import Order
 from app.features.users.model import User
 from app.worker import (
     cron_expire_pending_orders,
@@ -20,6 +19,7 @@ from app.worker import (
     send_welcome_email_task,
 )
 from tests.factories import make_product
+from tests.order_helpers import make_card_order
 
 
 @pytest.mark.anyio
@@ -70,7 +70,7 @@ async def test_send_order_confirmation_email_task(db_session):
         customer_name="Worker User",
         customer_phone="0123456789",
         shipping_address="123 Worker Street",
-        payment_method="vietqr",
+        payment_method="stripe",
     )
     db_session.add(order)
     db_session.commit()
@@ -119,7 +119,7 @@ async def test_send_payment_received_email_task(db_session):
         customer_name="Paid User",
         customer_phone="0123456789",
         shipping_address="123 Paid Street",
-        payment_method="vietqr",
+        payment_method="stripe",
     )
     db_session.add(order)
     db_session.commit()
@@ -189,14 +189,68 @@ async def test_runs_missed_while_the_machine_slept_are_not_replayed(module):
     assert sorted(queued) == sorted(job.name for job in jobs)
 
 
+@pytest.fixture
+def expiry_job(monkeypatch, db_session, fake_stripe):
+    monkeypatch.setattr(worker, "SessionLocal", lambda: db_session)
+    monkeypatch.setattr(worker, "StripeGateway", lambda settings: fake_stripe)
+
+
 @pytest.mark.anyio
-async def test_cron_expire_pending_orders():
-    with (
-        unittest.mock.patch("app.worker.SessionLocal"),
-        unittest.mock.patch("app.worker.expire_pending_orders") as mock_expire,
-    ):
-        await cron_expire_pending_orders({})
-        mock_expire.assert_called_once()
+async def test_expiration_cron_releases_overdue_orders(
+    db_session, fake_stripe, expiry_job
+):
+    order = make_card_order(db_session, fake_stripe, minutes_left=-1)
+    order_id = order.id
+
+    await cron_expire_pending_orders({})
+
+    assert db_session.get(Order, order_id).status == "expired"
+
+
+@pytest.mark.anyio
+async def test_expiration_cron_sends_the_receipt_of_a_payment_it_finds(
+    db_session, fake_stripe, expiry_job
+):
+    order = make_card_order(db_session, fake_stripe, minutes_left=-1)
+    order_id = order.id
+    fake_stripe.pay(order)
+    redis = SimpleNamespace(enqueue_job=AsyncMock())
+
+    await cron_expire_pending_orders({"redis": redis})
+    await cron_expire_pending_orders({"redis": redis})
+
+    redis.enqueue_job.assert_awaited_once_with(
+        "send_payment_received_email_task", order_id
+    )
+
+
+@pytest.mark.anyio
+async def test_receipt_is_sent_even_when_the_run_breaks_off(monkeypatch, expiry_job):
+    def database_goes_away(db, gateway, on_paid):
+        on_paid(7)
+        raise RuntimeError("connection lost")
+
+    monkeypatch.setattr(worker, "expire_pending_orders", database_goes_away)
+    redis = SimpleNamespace(enqueue_job=AsyncMock())
+
+    with pytest.raises(RuntimeError, match="connection lost"):
+        await cron_expire_pending_orders({"redis": redis})
+
+    redis.enqueue_job.assert_awaited_once_with("send_payment_received_email_task", 7)
+
+
+@pytest.mark.anyio
+async def test_emails_do_not_wait_while_the_cron_asks_stripe(monkeypatch, expiry_job):
+    # Everything on the event loop waits for each other, and Stripe may take long.
+    seen = []
+
+    def expire(db, gateway, on_paid):
+        seen.append(threading.current_thread())
+        return 0
+
+    monkeypatch.setattr(worker, "expire_pending_orders", expire)
+    await cron_expire_pending_orders({})
+    assert seen and seen[0] is not threading.main_thread()
 
 
 @pytest.mark.anyio
@@ -205,94 +259,12 @@ async def test_cron_expire_pending_orders():
     [(0, []), (2, ["Expired pending orders count=2"])],
 )
 async def test_expiration_cron_logs_only_when_it_changed_something(
-    caplog, expired, expected
+    monkeypatch, expiry_job, caplog, expired, expected
 ):
     # It runs every minute: a line per empty run would bury everything else.
-    with (
-        unittest.mock.patch("app.worker.SessionLocal"),
-        unittest.mock.patch("app.worker.expire_pending_orders", return_value=expired),
-        caplog.at_level(logging.INFO, logger="app.worker"),
-    ):
+    monkeypatch.setattr(worker, "expire_pending_orders", lambda *args: expired)
+    with caplog.at_level(logging.INFO, logger="app.worker"):
         await cron_expire_pending_orders({})
 
     messages = [r.getMessage() for r in caplog.records if r.name == "app.worker"]
     assert messages == expected
-
-
-def test_expiration_only_changes_expired_vietqr_pending_orders(db_session):
-    product = make_product(
-        db_session,
-        name="Expiration product",
-        price=100,
-        stock_quantity=10,
-        reserved_quantity=2,
-    )
-    db_session.commit()
-    expired_vietqr = Order(
-        product_id=None,
-        product_name=None,
-        unit_price=None,
-        quantity=None,
-        total_amount=100,
-        currency="USD",
-        status="pending",
-        payment_method="vietqr",
-        customer_name="VietQR",
-        customer_phone="1",
-        shipping_address="Address",
-        expires_at=datetime.now(timezone.utc) - timedelta(minutes=1),
-    )
-    confirmed_cod = Order(
-        product_id=None,
-        product_name=None,
-        unit_price=None,
-        quantity=None,
-        total_amount=100,
-        currency="USD",
-        status="confirmed",
-        payment_method="cod",
-        customer_name="COD",
-        customer_phone="2",
-        shipping_address="Address",
-        expires_at=datetime.now(timezone.utc) - timedelta(minutes=1),
-    )
-    db_session.add_all([expired_vietqr, confirmed_cod])
-    db_session.flush()
-
-    variant = product.variants[0]
-    item1 = OrderItem(
-        order_id=expired_vietqr.id,
-        product_id=product.id,
-        product_name=product.name,
-        variant_id=variant.id,
-        sku=variant.sku,
-        size=variant.size,
-        color_name=variant.color_name,
-        quantity=1,
-        unit_price=100,
-        subtotal=100,
-    )
-    item2 = OrderItem(
-        order_id=confirmed_cod.id,
-        product_id=product.id,
-        product_name=product.name,
-        variant_id=variant.id,
-        sku=variant.sku,
-        size=variant.size,
-        color_name=variant.color_name,
-        quantity=1,
-        unit_price=100,
-        subtotal=100,
-    )
-    db_session.add_all([item1, item2])
-    db_session.commit()
-    expired_vietqr_id = expired_vietqr.id
-    confirmed_cod_id = confirmed_cod.id
-    product_id = product.id
-
-    with unittest.mock.patch("app.worker.SessionLocal", return_value=db_session):
-        asyncio.run(cron_expire_pending_orders({}))
-
-    assert db_session.get(Order, expired_vietqr_id).status == "expired"
-    assert db_session.get(Order, confirmed_cod_id).status == "confirmed"
-    assert db_session.get(Product, product_id).reserved_quantity == 1

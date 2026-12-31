@@ -12,21 +12,21 @@ Nếu tài liệu và code mâu thuẫn, tin code và ghi mâu thuẫn đó thà
 
 ## Dự án
 
-TrueLook: shop quần áo gồm storefront, trang admin, thanh toán COD/VietQR và thử đồ ảo 2D/3D.
+TrueLook: shop quần áo gồm storefront, trang admin, thanh toán COD hoặc thẻ (Stripe) và thử đồ ảo 2D/3D.
 Backend FastAPI + SQLAlchemy đồng bộ, MariaDB, Redis/ARQ, MinIO. Frontend Next.js 16, React 19.
 
 | Cần xem | Ở đâu |
 |---|---|
 | Cấu hình, auth, lỗi, log, rate limit, giới hạn request, cache | `backend/app/core/` |
-| Đơn hàng, chuyển trạng thái, webhook VietQR | `backend/app/features/orders/` |
+| Đơn hàng, chuyển trạng thái, thanh toán thẻ | `backend/app/features/orders/` |
 | Sản phẩm, biến thể, tồn kho, ảnh, đánh giá | `backend/app/features/products/` |
 | Tài khoản, phiên đăng nhập | `backend/app/features/users/` |
 | Thử đồ 2D | `backend/app/features/vton/`, `backend/app/jobs/vton.py` |
-| MinIO, hàng đợi, email, VietQR, engine VTON | `backend/app/integrations/` |
+| MinIO, hàng đợi, email, Stripe, engine VTON | `backend/app/integrations/` |
 | Danh mục, dashboard, health check | `backend/app/features/categories/`, `backend/app/features/dashboard/`, `backend/app/features/health/` |
 | Worker email/hết hạn đơn và worker VTON | `backend/app/worker.py`, `backend/app/vton_worker.py`, `backend/app/jobs/` |
 | Mẫu email | `backend/app/templates/emails/` |
-| Seed tài khoản, giả lập thanh toán | `backend/scripts/` |
+| Seed tài khoản | `backend/scripts/` |
 | Migration | `backend/alembic/versions/` |
 | Trang web, component, API client | `frontend/app/`, `frontend/components/`, `frontend/lib/` |
 | Thử đồ 3D | `frontend/lib/demo-upper/`, `frontend/components/demo-upper/` |

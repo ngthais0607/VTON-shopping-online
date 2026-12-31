@@ -4,7 +4,7 @@ import { SWRConfig } from 'swr';
 import CustomerOrdersPage from '../app/store/orders/page';
 import { clearAccessToken, setAccessToken } from '../lib/session';
 
-const { post, get } = vi.hoisted(() => ({ post: vi.fn(async () => ({})), get: vi.fn() }));
+const { post, get } = vi.hoisted(() => ({ post: vi.fn(), get: vi.fn() }));
 vi.mock('@/lib/api', () => ({ apiGet: get, apiPost: post, ApiError: class extends Error {} }));
 vi.mock('next/navigation', () => {
   const router = { push: vi.fn() };
@@ -16,6 +16,7 @@ vi.mock('../app/store/components/Footer', () => ({ Footer: () => null }));
 const order = { id: 41, public_code: 'demo-cod', status: 'confirmed', payment_method: 'cod', total: 250000, currency: 'VND', product_name: 'Demo shirt', quantity: 1 };
 beforeEach(() => {
   vi.clearAllMocks();
+  post.mockReset().mockResolvedValue({});
   act(() => setAccessToken('buyer'));
   get.mockImplementation(async (url: string) => url === '/users/me' ? { id: 1 } : { items: [order], total: 1 });
 });
@@ -64,6 +65,31 @@ it('lets a customer cancel a confirmed COD order before shipment', async () => {
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Cancel Order' })).toBeNull());
   expect(screen.getByText('Demo shirt')).toBeVisible();
   expect(get.mock.calls.filter(([url]) => url === '/users/me')).toHaveLength(1);
+});
+
+it('shows the payment that Stripe took just before the customer cancelled', async () => {
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  const alert = vi.spyOn(window, 'alert').mockImplementation(() => {});
+  let card = { ...order, status: 'pending', payment_method: 'stripe' };
+  get.mockImplementation(async (url: string) => url === '/users/me' ? { id: 1 } : { items: [card], total: 1 });
+  post.mockImplementation(async (url: string) => {
+    if (url === '/orders/41/cancel') throw Object.assign(new Error('This order has just been paid.'), { status: 409, code: 'order_already_paid' });
+    card = { ...card, status: 'paid' };
+  });
+  orders();
+  fireEvent.click(await screen.findByRole('button', { name: 'Cancel Order' }));
+  expect(await screen.findByText('Paid')).toBeVisible();
+  expect(post).toHaveBeenLastCalledWith('/orders/track/demo-cod/payment', {});
+  expect(alert).toHaveBeenCalledWith('This order has just been paid.');
+  expect(screen.queryByRole('button', { name: 'Cancel Order' })).toBeNull();
+});
+
+it.each([
+  ['stripe', 'Card'], ['cod', 'Cash on delivery'], ['vietqr', 'VietQR transfer'],
+])('names the payment method of a %s order', async (payment_method, label) => {
+  get.mockImplementation(async (url: string) => url === '/users/me' ? { id: 1 } : { items: [{ ...order, payment_method }], total: 1 });
+  orders();
+  expect(await screen.findByText(label)).toBeVisible();
 });
 
 it('refreshes orders without refetching the customer from the API', async () => {

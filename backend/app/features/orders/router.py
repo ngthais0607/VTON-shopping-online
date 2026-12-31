@@ -1,3 +1,6 @@
+from collections.abc import Callable
+from typing import Annotated
+
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, Query, Request, status
 from sqlalchemy.orm import Session
 
@@ -8,47 +11,65 @@ from app.core.security import (
     get_current_admin,
     get_current_user,
 )
-from app.features.orders import service
+from app.features.orders import payments, service
 from app.features.orders.schemas import (
     CheckoutCommand,
     CheckoutResponse,
     LatePaymentResponse,
     OrderPatchStatus,
+    OrderPaymentResponse,
     OrderResponse,
     PublicTrackingResponse,
-    VietQRWebhookPayload,
-    VietQRWebhookResponse,
+    StripeWebhookResponse,
 )
 from app.features.users.model import User
 from app.integrations.queue import TaskQueue, get_task_queue
+from app.integrations.stripe_checkout import PaymentGateway, get_payment_gateway
 
 router = APIRouter(prefix="/api/v1/orders", tags=["Orders"])
 
+# One key per purchase: sending the request again returns the order it already made.
+IdempotencyKey = Annotated[
+    str | None,
+    Header(alias="Idempotency-Key", min_length=1, max_length=64, pattern=r"\S"),
+]
+
+
+def receipt_sender(
+    background_tasks: BackgroundTasks, queue: TaskQueue = Depends(get_task_queue)
+) -> Callable[[int], None]:
+    """Queues the receipt email of an order once the answer has been sent."""
+
+    def send_receipt(order_id: int) -> None:
+        service._dispatch_email(
+            queue,
+            "send_payment_received_email_task",
+            order_id,
+            background_tasks=background_tasks,
+        )
+
+    return send_receipt
+
+
+async def raw_body(request: Request) -> bytes:
+    return await request.body()  # Stripe signs these exact bytes
+
 
 @router.post(
-    "/vietqr-webhook",
-    response_model=VietQRWebhookResponse,
-    summary="VietQR payment confirmation webhook",
+    "/stripe-webhook",
+    response_model=StripeWebhookResponse,
+    summary="Stripe reports a finished payment",
 )
 @limiter.limit("60/minute")
-def vietqr_webhook(
+def stripe_webhook(
     request: Request,
-    payload: VietQRWebhookPayload,
-    background_tasks: BackgroundTasks,
-    x_webhook_secret: str | None = Header(default=None, alias="X-Webhook-Secret"),
+    payload: bytes = Depends(raw_body),
+    signature: str | None = Header(default=None, alias="Stripe-Signature"),
     db: Session = Depends(get_db),
-    queue: TaskQueue = Depends(get_task_queue),
+    gateway: PaymentGateway = Depends(get_payment_gateway),
+    on_paid: Callable[[int], None] = Depends(receipt_sender),
 ):
-    result = service.process_vietqr_webhook(db, payload, x_webhook_secret)
-    if result.status == "success":
-        for order_id in result.order_ids:
-            service._dispatch_email(
-                queue,
-                "send_payment_received_email_task",
-                order_id,
-                background_tasks=background_tasks,
-            )
-    return result
+    return payments.process_stripe_webhook(db, gateway, payload, signature, on_paid)
 
 
 @router.post(
@@ -63,16 +84,11 @@ def checkout_cart(
     request: Request,
     command: CheckoutCommand,
     background_tasks: BackgroundTasks,
-    idempotency_key: str | None = Header(
-        default=None,
-        alias="Idempotency-Key",
-        min_length=1,
-        max_length=64,
-        pattern=r"\S",
-    ),
+    idempotency_key: IdempotencyKey = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     queue: TaskQueue = Depends(get_task_queue),
+    gateway: PaymentGateway = Depends(get_payment_gateway),
 ):
     return service.checkout_cart(
         db,
@@ -80,6 +96,7 @@ def checkout_cart(
         command,
         queue,
         background_tasks=background_tasks,
+        gateway=gateway,
         idempotency_key=idempotency_key,
     )
 
@@ -94,13 +111,38 @@ def checkout_cart(
 def reorder(
     public_code: str,
     background_tasks: BackgroundTasks,
+    idempotency_key: IdempotencyKey = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     queue: TaskQueue = Depends(get_task_queue),
+    gateway: PaymentGateway = Depends(get_payment_gateway),
 ):
     return service.reorder_order(
-        db, public_code, current_user, queue, background_tasks=background_tasks
+        db,
+        public_code,
+        current_user,
+        queue,
+        background_tasks=background_tasks,
+        gateway=gateway,
+        idempotency_key=idempotency_key,
     )
+
+
+@router.post(
+    "/track/{public_code}/payment",
+    response_model=OrderPaymentResponse,
+    summary="Ask Stripe whether an order is paid, and where to pay if it is not",
+)
+@limiter.limit("30/minute")
+def check_payment(
+    request: Request,
+    public_code: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    gateway: PaymentGateway = Depends(get_payment_gateway),
+    on_paid: Callable[[int], None] = Depends(receipt_sender),
+):
+    return payments.order_payment(db, gateway, public_code, current_user, on_paid)
 
 
 @router.get("", response_model=Page[OrderResponse], summary="Get all orders")
@@ -124,7 +166,7 @@ def get_late_payments(
     db: Session = Depends(get_db),
     _admin: User = Depends(get_current_admin),
 ):
-    return service.list_late_payments(db, limit, offset)
+    return payments.list_late_payments(db, limit, offset)
 
 
 @router.get("/{order_id:int}", response_model=OrderResponse, summary="Get order by ID")
@@ -148,9 +190,10 @@ def update_order_status(
     db: Session = Depends(get_db),
     _admin: User = Depends(get_current_admin),
     queue: TaskQueue = Depends(get_task_queue),
+    gateway: PaymentGateway = Depends(get_payment_gateway),
 ):
     return service.change_order_status(
-        db, order_id, command.status, queue, background_tasks=background_tasks
+        db, order_id, command.status, queue, background_tasks, gateway=gateway
     )
 
 
@@ -165,9 +208,10 @@ def customer_cancel_order(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     queue: TaskQueue = Depends(get_task_queue),
+    gateway: PaymentGateway = Depends(get_payment_gateway),
 ):
     return service.cancel_customer_order(
-        db, order_id, current_user, queue, background_tasks=background_tasks
+        db, order_id, current_user, queue, background_tasks, gateway=gateway
     )
 
 

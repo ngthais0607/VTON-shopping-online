@@ -4,8 +4,8 @@ import { SWRConfig } from 'swr';
 import { afterEach,beforeEach,expect,it,vi } from 'vitest';
 import CheckoutPage from '../app/store/checkout/page';
 import { clearAccessToken,setAccessToken } from '../lib/session';
-const { get, post, push, clearCart } = vi.hoisted(() => ({
-  get: vi.fn(), post: vi.fn(), push: vi.fn(), clearCart: vi.fn(),
+const { get, post, push, clearCart, leave } = vi.hoisted(() => ({
+  get: vi.fn(), post: vi.fn(), push: vi.fn(), clearCart: vi.fn(), leave: vi.fn(),
 }));
 vi.mock('@/lib/api', () => ({apiGet:get, apiPost:post, logoutSession:vi.fn()}));
 vi.mock('next/navigation', () => ({useRouter:() => ({push})}));
@@ -15,6 +15,7 @@ vi.mock('../app/store/context/CartContext', () => ({useCart:() => ({cartItems:[{
 vi.mock('next/image', () => ({default:({src,alt}:{src:string;alt:string}) => <img src={src} alt={alt}/> }));
 
 beforeEach(() => {
+  vi.stubGlobal('location', {assign:leave});
   localStorage.clear();
   act(() => clearAccessToken());
   get.mockReset();
@@ -83,9 +84,10 @@ it('ignores an earlier buyer’s pending order response after an account switch'
   act(() => setAccessToken('buyer-two'));
   await screen.findByDisplayValue('Second Buyer');
   await act(async () => resolveOrder({
-    payment_method: 'cod', orders: [{id:11, public_code:'BUYER-ONE'}],
+    payment_method: 'stripe', orders: [{id:11, public_code:'BUYER-ONE'}], checkout_url: 'https://checkout.stripe.com/buyer-one',
   }));
   expect(push).not.toHaveBeenCalled();
+  expect(leave).not.toHaveBeenCalled();
   expect(clearCart).not.toHaveBeenCalled();
 });
 

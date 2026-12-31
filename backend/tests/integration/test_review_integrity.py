@@ -174,7 +174,7 @@ def test_concurrent_review_first_submission_upsert():
         unit_price=200.0,
         total_amount=200.0,
         status="paid",
-        payment_method="vietqr",
+        payment_method="stripe",
         customer_name="Race User",
         customer_phone="0912345678",
         shipping_address="123 Race St",

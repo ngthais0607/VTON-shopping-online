@@ -58,7 +58,7 @@ def _create_orders(db, user, count: int):
             customer_phone="0912345678",
             shipping_address="123 Duong Le Loi, Quan 1, TP HCM",
             total_amount=Decimal("150000.00"),
-            payment_method=OrderPaymentMethod.VIETQR.value,
+            payment_method=OrderPaymentMethod.STRIPE.value,
             status=OrderStatus.PENDING.value,
         )
         db.add(order)
@@ -81,7 +81,7 @@ def _create_orders(db, user, count: int):
         payment = Payment(
             order_id=order.id,
             amount=Decimal("150000.00"),
-            provider="vietqr",
+            provider="stripe",
             status="pending",
         )
         db.add(payment)

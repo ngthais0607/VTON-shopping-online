@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import Any, Protocol
 
-from app.core.errors import BusinessRuleError, ConflictError
+from app.core.errors import BusinessRuleError, ConflictError, ResourceNotFoundError
 from app.features.orders.constants import OrderPaymentMethod, OrderStatus
 from app.features.orders.model import Order
 
@@ -12,6 +12,10 @@ from app.features.orders.model import Order
 class CartLine(Protocol):
     quantity: int
     variant_id: int
+
+
+class OrderNotFoundError(ResourceNotFoundError):
+    code = "order_not_found"
 
 
 class InvalidCartItemError(BusinessRuleError):
@@ -46,27 +50,28 @@ def aggregate_cart_items(items: Sequence[CartLine]) -> dict[int, int]:
 
 
 CUSTOMER_CANCELLABLE: dict[OrderPaymentMethod, set[OrderStatus]] = {
+    OrderPaymentMethod.STRIPE: {OrderStatus.PENDING},
     OrderPaymentMethod.VIETQR: {OrderStatus.PENDING},
     OrderPaymentMethod.COD: {OrderStatus.CONFIRMED},
 }
 
 
-_ALLOWED_TRANSITIONS = {
-    (OrderPaymentMethod.VIETQR, OrderStatus.PENDING): {
+_PAID_BEFORE_SHIPPING = {
+    OrderStatus.PENDING: {
         OrderStatus.PAID,
         OrderStatus.CANCELLED,
         OrderStatus.EXPIRED,
     },
-    (OrderPaymentMethod.VIETQR, OrderStatus.PAID): {
-        OrderStatus.SHIPPED,
-        OrderStatus.CANCELLED,
-    },
-    (OrderPaymentMethod.VIETQR, OrderStatus.SHIPPED): {
-        OrderStatus.DELIVERED,
-        OrderStatus.CANCELLED,
-    },
-    (OrderPaymentMethod.VIETQR, OrderStatus.DELIVERED): {
-        OrderStatus.CANCELLED,
+    OrderStatus.PAID: {OrderStatus.SHIPPED, OrderStatus.CANCELLED},
+    OrderStatus.SHIPPED: {OrderStatus.DELIVERED, OrderStatus.CANCELLED},
+    OrderStatus.DELIVERED: {OrderStatus.CANCELLED},
+}
+
+_ALLOWED_TRANSITIONS = {
+    **{
+        (method, status): targets
+        for method in (OrderPaymentMethod.STRIPE, OrderPaymentMethod.VIETQR)
+        for status, targets in _PAID_BEFORE_SHIPPING.items()
     },
     (OrderPaymentMethod.COD, OrderStatus.PENDING): {
         OrderStatus.CONFIRMED,
@@ -119,9 +124,16 @@ def payment_deadline_passed(order: Order, at: datetime) -> bool:
     return at >= deadline
 
 
-def apply_order_transition(
-    order: Order, new_status: OrderStatus, now: datetime | None = None
-) -> None:
+def awaiting_card_payment(order: Order, at: datetime) -> bool:
+    """Whether the shopper may still open the payment page."""
+    return (
+        order.payment_method == OrderPaymentMethod.STRIPE.value
+        and order.status == OrderStatus.PENDING.value
+        and not payment_deadline_passed(order, at)
+    )
+
+
+def require_transition(order: Order, new_status: OrderStatus) -> None:
     current_status = OrderStatus(order.status)
     payment_method = OrderPaymentMethod(order.payment_method)
     if new_status not in _ALLOWED_TRANSITIONS.get(
@@ -130,6 +142,26 @@ def apply_order_transition(
         raise InvalidOrderTransition(
             f"Cannot transition {payment_method.value} order from "
             f"{current_status.value} to {new_status.value}"
+        )
+
+
+def apply_order_transition(
+    order: Order, new_status: OrderStatus, now: datetime | None = None
+) -> None:
+    require_transition(order, new_status)
+    current_status = OrderStatus(order.status)
+    payment_method = OrderPaymentMethod(order.payment_method)
+
+    releases = new_status in {OrderStatus.CANCELLED, OrderStatus.EXPIRED}
+    # Whoever releases a card order first closes its payment page or refunds it.
+    if (
+        releases
+        and payment_method == OrderPaymentMethod.STRIPE
+        and any(payment.status in ("pending", "paid") for payment in order.payments)
+    ):
+        raise ConflictError(
+            "The payment of this order just changed. Reload the page and try again.",
+            code="card_payment_open",
         )
 
     items = getattr(order, "items", None)
@@ -170,7 +202,7 @@ def apply_order_transition(
                 "or counters outside stock bounds",
                 code="inventory_state_inconsistent",
             )
-        if new_status in {OrderStatus.CANCELLED, OrderStatus.EXPIRED}:
+        if releases:
             if inventory_sold:
                 sold -= qty
             else:
@@ -198,11 +230,7 @@ def apply_order_transition(
 
     if new_status == OrderStatus.PAID and order.paid_at is None:
         order.paid_at = current_time
-    elif new_status == OrderStatus.EXPIRED:
+    elif releases:
         for payment in getattr(order, "payments", []):
             if payment.status == "pending":
-                payment.status = "expired"
-    elif new_status == OrderStatus.CANCELLED:
-        for payment in getattr(order, "payments", []):
-            if payment.status == "pending":
-                payment.status = "cancelled"
+                payment.status = new_status.value

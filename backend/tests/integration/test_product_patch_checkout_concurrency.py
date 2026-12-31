@@ -18,6 +18,7 @@ from app.features.products.schemas import ProductPatch
 from app.features.products.service import update_product
 from app.features.products.variant_model import ProductVariant
 from app.features.users.model import User
+from tests.order_helpers import FakeStripe
 
 pytestmark = pytest.mark.integration
 
@@ -97,7 +98,7 @@ def test_product_patch_serializes_with_checkout():
                 customer_name="Buyer",
                 customer_phone="0912345678",
                 shipping_address="123 Checkout Street",
-                payment_method="vietqr",
+                payment_method="stripe",
             )
 
             def signal_read(state):
@@ -116,6 +117,7 @@ def test_product_patch_serializes_with_checkout():
                         command,
                         AsyncMock(),
                         background_tasks=BackgroundTasks(),
+                        gateway=FakeStripe(),
                     )
             finally:
                 event.remove(session, "do_orm_execute", signal_read)

@@ -1,6 +1,6 @@
 # Migration và dữ liệu
 
-Các revision nằm trong `backend/alembic/versions/`. Head hiện tại là `a5b6c7d8e9f0`.
+Các revision nằm trong `backend/alembic/versions/`. Head hiện tại là `b6c7d8e9f0a1`.
 
 ## Chạy migration
 
@@ -31,6 +31,7 @@ Sao lưu trước khi đổi schema theo [DEMO_BACKUP.md](DEMO_BACKUP.md). Khôn
 | `e3f4a5b6c7d8` | Thêm hai trường cho phép null là `processor_key` và `expires_at` ở bảng `vton_tasks`. |
 | `f4a5b6c7d8e9` | Tạo bảng `order_checkout_requests` để liên kết khóa gửi lại của từng khách với đơn đã tạo. Giữ nguyên dữ liệu đơn hàng cũ. |
 | `a5b6c7d8e9f0` | Bỏ 15 chỉ mục thừa, thêm chỉ mục cho danh sách đơn mới nhất. Màu chỉ khác dấu ("Đỏ", "Đô") là hai màu. Database tự từ chối giá trị không thể có và ô trống ở ngày tạo, cờ bật/tắt, cờ đã xóa. |
+| `b6c7d8e9f0a1` | Thanh toán có thêm trạng thái `refunded` (đã hoàn tiền). Cột `checkout_url` thành `TEXT`, vì địa chỉ trang thanh toán của Stripe có thể dài hơn 1000 ký tự. |
 
 Chạy migration trước khi dùng giao diện gửi `Idempotency-Key`. Nếu hạ `f4a5b6c7d8e9`, bảng liên kết sẽ bị xóa. Đơn hàng gốc vẫn còn nhưng gửi lại yêu cầu cũ có thể tạo đơn mới. Kiểm tra lịch sử đơn trước khi cho khách gửi lại sau khi hạ revision.
 
@@ -49,6 +50,11 @@ MariaDB không hoàn tác được lệnh đổi cấu trúc, nên migration ki�
 - Ô trống được điền trước khi thành bắt buộc: ngày tạo lấy ngày sửa gần nhất, không có thì lấy lúc chạy migration. Cờ trống thành "tắt": sản phẩm không tự lên kệ và không bị coi là đã xóa.
 - Hạ revision này trả lại cấu trúc cũ. Nếu một size đã có hai màu chỉ khác dấu, migration từ chối hạ và nêu ID.
 - Cần MariaDB 10.10 trở lên; Compose đang dùng 11.2.
+
+## Khi nâng lên `b6c7d8e9f0a1`
+
+- Đơn VietQR cũ vẫn đọc và xử lý được trong trang admin; chỉ không tạo mới được nữa. Khách có đơn VietQR còn chờ thì bấm "Order again" sau khi đơn hết hạn để trả bằng thẻ.
+- Hạ revision này đổi `refunded` về `paid` và xóa các địa chỉ dài hơn 1000 ký tự. Phiên bản ứng dụng trước đó không biết phương thức `stripe`, nên trang có đơn thẻ sẽ lỗi: chỉ hạ khi chưa có đơn thẻ nào.
 
 ## Khi sửa model
 

@@ -39,7 +39,7 @@ def _order(product, status, amount, created_at):
         total_amount=amount,
         currency="USD",
         status=status,
-        payment_method="vietqr",
+        payment_method="stripe",
         customer_name="Customer",
         customer_phone="123",
         shipping_address="Address",
@@ -142,7 +142,9 @@ def test_recent_orders_are_bounded_newest_first_and_have_payment_status(db_sessi
     orders[-4].status = "paid"
     db_session.add_all(orders)
     db_session.flush()
-    db_session.add(Payment(order=orders[-1], amount=34, status="paid"))
+    db_session.add(
+        Payment(order=orders[-1], provider="stripe", amount=34, status="paid")
+    )
     db_session.flush()
 
     result, query_count = _count_selects(
@@ -210,9 +212,12 @@ def test_recent_orders_reads_summary_columns_and_only_latest_payment(db_session)
     db_session.add(order)
     db_session.flush()
     db_session.add_all(
-        [Payment(order=order, amount=45, status="pending") for _ in range(40)]
+        [
+            Payment(order=order, provider="stripe", amount=45, status="pending")
+            for _ in range(40)
+        ]
     )
-    db_session.add(Payment(order=order, amount=45, status="paid"))
+    db_session.add(Payment(order=order, provider="stripe", amount=45, status="paid"))
     db_session.flush()
     db_session.expunge_all()
 

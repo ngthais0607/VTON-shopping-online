@@ -1,5 +1,3 @@
-from datetime import datetime, timedelta, timezone
-
 import pytest
 
 from app.core.security import get_current_user
@@ -17,7 +15,7 @@ KEY = {"Idempotency-Key": "cart-1"}
 @pytest.fixture
 def cart(client, db_session, mock_user_auth):
     product = make_product(
-        db_session, name="One checkout", price=100, currency="VND", stock_quantity=2
+        db_session, name="One checkout", price=100_000, currency="VND", stock_quantity=2
     )
     db_session.add(product)
     db_session.commit()
@@ -25,7 +23,7 @@ def cart(client, db_session, mock_user_auth):
     return {**SHIPPING, "items": [{"variant_id": variant.id, "quantity": 1}]}, variant
 
 
-@pytest.mark.parametrize("method", ["cod", "vietqr"])
+@pytest.mark.parametrize("method", ["cod", "stripe"])
 def test_replayed_checkout_has_one_order_reservation_and_notification(
     client, db_session, cart, method
 ):
@@ -49,27 +47,6 @@ def test_replayed_checkout_has_one_order_reservation_and_notification(
     assert notifications == [
         ("send_order_confirmation_email_task", first.json()["orders"][0]["id"])
     ]
-
-
-@pytest.mark.parametrize("state", ["cancelled", "paid", "overdue"])
-def test_retry_returns_current_order_without_obsolete_qr(
-    client, db_session, cart, state
-):
-    body, _ = cart
-    body["payment_method"] = "vietqr"
-    first = client.post(URL, headers=KEY, json=body).json()
-    assert first["vietqr"]
-    order = db_session.get(Order, first["orders"][0]["id"])
-    if state == "overdue":
-        order.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
-    else:
-        order.status = state
-    db_session.commit()
-    replay = client.post(URL, headers=KEY, json=body)
-    assert replay.status_code == 201
-    assert replay.json()["orders"][0]["id"] == order.id
-    assert replay.json()["orders"][0]["status"] == order.status
-    assert not replay.json().get("vietqr")
 
 
 def test_key_conflicts_on_payload_changes_but_is_scoped_to_buyer(

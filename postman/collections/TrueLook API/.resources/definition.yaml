@@ -9,6 +9,7 @@ variables:
   user_id: "1"
   task_id: ""
   public_code: ""
+  idempotency_key: "demo-checkout-1"
   slug: ""
 auth:
   - id: 7f22d3da-23a9-4b76-a034-f65ffe3f4239

@@ -90,6 +90,8 @@ def test_colours_that_differ_only_by_accent_are_two_colours(url):
     with pytest.raises(RuntimeError, match="color_name.*no data was changed"):
         command.downgrade(alembic_config(url), BEFORE_CLEANUP)
     engine.dispose()
+    # The refused downgrade left the schema whole, so the newer migrations still fit.
+    command.upgrade(alembic_config(url), "head")
     assert_database_matches_models(url)
 
 

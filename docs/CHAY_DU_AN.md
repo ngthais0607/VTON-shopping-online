@@ -58,9 +58,9 @@ docker ps                                   # mariadb, redis, minio phải healt
 curl http://localhost:8000/api/v1/vton/products/1/eligibility   # engine phải là "fashn-v1.5"
 ```
 
-## Demo thanh toán VietQR
+## Demo trả bằng thẻ
 
-Đặt `DEMO_AUTO_PAY_SECONDS=20` trong `.env` ở thư mục gốc, và trong cả `backend/.env` nếu chạy API trên máy như bước 3. Đơn VietQR hiện mã QR rồi tự thành đã trả sau 20 giây. Chi tiết: [DEMO_PAYMENTS.md](DEMO_PAYMENTS.md).
+Điền `STRIPE_SECRET_KEY` vào `.env` ở thư mục gốc, và vào cả `backend/.env` nếu chạy API trên máy như bước 3. Cách lấy khóa: [PAYMENT_SETUP.md](PAYMENT_SETUP.md). Thẻ thử và kịch bản: [DEMO_PAYMENTS.md](DEMO_PAYMENTS.md).
 
 ## Tắt
 

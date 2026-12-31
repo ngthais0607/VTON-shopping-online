@@ -2,6 +2,7 @@ import logging
 from datetime import datetime
 
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import set_committed_value
 
 from app.features.orders.constants import OrderPaymentMethod, OrderStatus
 from app.features.orders.domain import (
@@ -48,14 +49,44 @@ def _resolve_and_lock_order_inventory(
     return locked
 
 
-def _record_paid(
-    db: Session,
-    order: Order,
-    provider: str,
-    transaction_id: str | None,
-    now: datetime,
-) -> None:
-    """Transition and record a receipt in the caller's locked transaction."""
+def lock_order(
+    db: Session, order_id: int, *, skip_locked: bool = False
+) -> Order | None:
+    """Lock an order for a status change, with its stock and payments as they are now.
+
+    Stock comes first, then the order: every status change takes them in this order.
+    """
+    variants = _resolve_and_lock_order_inventory(db, [order_id])
+    order = (
+        db.query(Order)
+        .filter(Order.id == order_id)
+        .populate_existing()
+        .with_for_update(skip_locked=skip_locked)
+        .first()
+    )
+    if order is None:
+        return None
+    for item in order.items:
+        # Held by the item, or a later plain read could bring back older counters.
+        item.variant = variants[item.variant_id]
+    if order.payment_method == OrderPaymentMethod.STRIPE.value:
+        # A plain read shows the payments as they were when this transaction began.
+        # Only card orders have one at this point: for the others this would lock the gap
+        # where new payments go, and two orders being paid would wait for each other.
+        payments = (
+            db.query(Payment)
+            .filter(Payment.order_id == order.id)
+            .order_by(Payment.id)
+            .populate_existing()
+            .with_for_update()
+            .all()
+        )
+        set_committed_value(order, "payments", payments)
+    return order
+
+
+def record_paid(db: Session, order: Order, payment: Payment, now: datetime) -> None:
+    """Settle a locked order with this payment, in the caller's transaction."""
     if is_order_paid(order):
         raise InvalidOrderTransition("Order is already paid")
     if (
@@ -63,16 +94,9 @@ def _record_paid(
         and order.status == OrderStatus.PENDING.value
         and payment_deadline_passed(order, now)
     ):
-        raise InvalidOrderTransition("The VietQR payment deadline has passed")
+        raise InvalidOrderTransition("The payment deadline has passed")
     apply_order_transition(order, OrderStatus.PAID, now)
-    db.add(
-        Payment(
-            order=order,
-            provider=provider,
-            provider_transaction_id=transaction_id,
-            amount=order.total_amount,
-            currency=order.currency,
-            status="paid",
-            paid_at=order.paid_at,
-        )
-    )
+    payment.status = "paid"
+    payment.paid_at = order.paid_at
+    payment.order = order
+    db.add(payment)

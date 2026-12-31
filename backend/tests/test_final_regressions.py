@@ -1,7 +1,6 @@
 import gc
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
-from urllib.parse import parse_qs, urlparse
 
 import pytest
 from fastapi import BackgroundTasks
@@ -20,13 +19,14 @@ from app.features.products.service import update_product
 from app.features.products.variant_model import ProductVariant
 from app.features.users.model import User
 from app.integrations.queue import get_task_queue
+from tests.order_helpers import FakeStripe
 
 
 def product_row(db, **kwargs):
     stock_qty = kwargs.pop("stock_quantity", 10)
     reserved_qty = kwargs.pop("reserved_quantity", 0)
     sold_qty = kwargs.pop("sold_quantity", 0)
-    product = Product(name="Final regression", price=10.5, currency="VND", **kwargs)
+    product = Product(name="Final regression", price=20_000, currency="VND", **kwargs)
     db.add(product)
     db.flush()
     variant = ProductVariant(
@@ -56,7 +56,7 @@ def checkout_payload(variant_or_product, **kwargs):
         customer_name="Buyer",
         customer_phone="0912345678",
         shipping_address="123 Test Street, Hanoi",
-        payment_method="vietqr",
+        payment_method="stripe",
         **kwargs,
     )
 
@@ -106,11 +106,11 @@ def test_transition_retains_locked_product_without_nonlocking_reload(
         quantity=1,
         total_amount=10,
         currency="VND",
-        status="pending",
+        status="pending" if expire else "confirmed",
         customer_name="Buyer",
         customer_phone="123",
         shipping_address="Home",
-        payment_method="vietqr",
+        payment_method="stripe" if expire else "cod",
         expires_at=datetime.now(timezone.utc) + timedelta(minutes=-1 if expire else 30),
     )
     item = OrderItem(
@@ -148,7 +148,7 @@ def test_transition_retains_locked_product_without_nonlocking_reload(
 
         event.listen(fresh, "do_orm_execute", require_lock)
         if expire:
-            assert expire_pending_orders(fresh) == 1
+            assert expire_pending_orders(fresh, FakeStripe(), AsyncMock()) == 1
         else:
             change_order_status(
                 fresh,
@@ -156,6 +156,7 @@ def test_transition_retains_locked_product_without_nonlocking_reload(
                 OrderStatus.PAID,
                 AsyncMock(),
                 background_tasks=BackgroundTasks(),
+                gateway=FakeStripe(),
             )
         event.remove(fresh, "do_orm_execute", require_lock)
         assert len(reads) == 1
@@ -214,7 +215,7 @@ def test_review_storage_bounds(client, db_session, mock_user_auth, field, limit,
         total_amount=product.price,
         currency=product.currency,
         status="paid",
-        payment_method="vietqr",
+        payment_method="stripe",
         customer_name="Buyer",
         customer_phone="0912345678",
         shipping_address="123 Test Street, Hanoi",
@@ -233,7 +234,7 @@ def test_review_storage_bounds(client, db_session, mock_user_auth, field, limit,
     "method,currencies,code",
     [
         ("cod", ["USD", "VND"], "mixed_cart_currency"),
-        ("vietqr", ["USD"], "unsupported_payment_currency"),
+        ("stripe", ["USD"], "unsupported_payment_currency"),
     ],
 )
 def test_invalid_payment_currency_rejected_before_mutation(
@@ -260,32 +261,6 @@ def test_invalid_payment_currency_rejected_before_mutation(
         db_session.refresh(product)
         assert product.reserved_quantity == 0
     queue.enqueue.assert_not_awaited()
-
-
-def test_vietqr_amount_matches_rounded_url_and_canonical_currency(
-    client, db_session, mock_user_auth
-):
-    client.app.dependency_overrides[get_task_queue] = lambda: AsyncMock()
-    product = product_row(db_session)
-    product.currency = "vnd"
-    db_session.commit()
-    response = client.post(
-        "/api/v1/orders/checkout-cart", json=checkout_payload(product)
-    )
-    assert response.status_code == 201
-    body = response.json()
-    assert body["orders"][0]["currency"] == "VND"
-    for payment in [
-        body["vietqr"],
-        client.get(f"/api/v1/orders/track/{body['orders'][0]['public_code']}").json()[
-            "vietqr"
-        ],
-    ]:
-        assert payment["amount"] == 11
-        assert parse_qs(urlparse(payment["qr_url"]).query)["amount"] == ["11"]
-    assert (
-        body["total_amount"] == 10.5
-    )  # Order totals retain their stored value; payment instructions round once.
 
 
 @pytest.mark.parametrize("route", ["register", "admin", "change"])

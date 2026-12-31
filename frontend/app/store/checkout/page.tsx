@@ -2,17 +2,16 @@
 
 import React, { useState, useEffect, useRef } from "react";
 import { useCart } from "../context/CartContext";
-import { apiGet, apiPost } from "@/lib/api";
+import { apiPost } from "@/lib/api";
 import { checkoutSchema } from "@/lib/validations/checkout";
 import { checkoutAttempt, resetCheckout, type CheckoutAttempt } from "@/lib/checkout-attempt";
+import { openPaymentPage } from "@/lib/payment-page";
 import { Header } from "../components/Header";
 import { Footer } from "../components/Footer";
-import { VietQRModal, VietQRData } from "../components/VietQRModal";
 import {
   ShoppingBag,
   CreditCard,
   Truck,
-  QrCode,
   ArrowRight,
   ShieldCheck,
   MapPin,
@@ -26,6 +25,10 @@ import { useRouter } from "next/navigation";
 import { CheckoutResponse, CheckoutCommand, User } from "@/lib/types";
 import { useSession } from "@/hooks/use-session";
 import { formatCurrency } from "@/lib/utils";
+
+// The same limits as in backend/app/features/orders/payments.py.
+const MIN_CARD_AMOUNT = 15_000;
+const MAX_CARD_AMOUNT = 999_999_999;
 
 export default function CheckoutPage() {
   const { user, isLoading } = useSession();
@@ -53,24 +56,18 @@ function CheckoutForm({ currentUser, sessionLoading }: { currentUser: User | nul
   const [customerPhone, setCustomerPhone] = useState("");
   const [shippingAddress, setShippingAddress] = useState("");
   const [notes, setNotes] = useState("");
-  const [paymentMethod, setPaymentMethod] = useState<"vietqr" | "cod">("cod");
+  const [paymentMethod, setPaymentMethod] = useState<CheckoutCommand["payment_method"]>("cod");
 
   const [submitting, setSubmitting] = useState(false);
+  const [leavingToPay, setLeavingToPay] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  // VietQR Modal state
-  const [vietqrModalOpen, setVietqrModalOpen] = useState(false);
-  const [createdOrderIds, setCreatedOrderIds] = useState<number[]>([]);
-  const [createdOrderCodes, setCreatedOrderCodes] = useState<string[]>([]);
-  const [vietqrData, setVietqrData] = useState<VietQRData | null>(null);
-  const [expiresAt, setExpiresAt] = useState<string | null>(null);
 
   const shippingFee = 0;
   const currency = cartItems[0]?.product.currency ?? "VND";
   const totalLabel = cartIssue ? "—" : formatCurrency(totalAmount, currency);
-  const transferAmount = Math.round(totalAmount);
-  const supportsVietQR = currency === "VND" && transferAmount >= 1 && transferAmount <= 9_999_999_999;
-  const selectedMethod = supportsVietQR ? paymentMethod : "cod";
+  const cardAmount = Math.round(totalAmount);
+  const supportsCard = currency === "VND" && cardAmount >= MIN_CARD_AMOUNT && cardAmount <= MAX_CARD_AMOUNT;
+  const selectedMethod = supportsCard ? paymentMethod : "cod";
   const canSubmit = isLoaded && !!currentUser && !cartIssue && !submitting && cartItems.length > 0;
 
   const handleCheckoutSubmit = async (e: React.FormEvent) => {
@@ -122,24 +119,18 @@ function CheckoutForm({ currentUser, sessionLoading }: { currentUser: User | nul
       const publicCodes = response.orders
         .map((o) => o.public_code)
         .filter((c): c is string => Boolean(c));
-      setCreatedOrderIds(orderIds);
-      setCreatedOrderCodes(publicCodes);
 
       clearCart(cartItems);
 
-      // A replay can still be pending just after the transfer window closed.
-      const pendingTransfer = response.payment_method === "vietqr" && response.orders.every(
-        o => o.status === "pending" && o.payment_status !== "paid",
-      );
-      if (response.orders.some(o => o.status === "expired" || o.status === "cancelled") ||
-          (pendingTransfer && !response.vietqr)) {
+      if (response.checkout_url) {
+        setLeavingToPay(true);
+        openPaymentPage(response.checkout_url, publicCodes[0]);
+      } else if (response.payment_method === "stripe" ||
+          response.orders.some(o => o.status === "expired" || o.status === "cancelled")) {
+        // A repeated request may find the order paid or closed, and Stripe may not be answering.
+        // The order itself says how to go on.
         router.push(publicCodes[0] ? `/store/orders/${publicCodes[0]}` : "/store/orders");
-      } else if (pendingTransfer && response.vietqr) {
-        setExpiresAt(response.orders[0]?.expires_at ?? null);
-        setVietqrData(response.vietqr);
-        setVietqrModalOpen(true);
       } else {
-        // A replay can return an already paid transfer.
         const parts: string[] = [];
         if (publicCodes.length) parts.push(`codes=${publicCodes.join(",")}`);
         if (orderIds.length) parts.push(`order_ids=${orderIds.join(",")}`);
@@ -161,55 +152,6 @@ function CheckoutForm({ currentUser, sessionLoading }: { currentUser: User | nul
     }
   };
 
-  const handleContinue = () => {
-    setVietqrModalOpen(false);
-    const parts: string[] = [];
-    if (createdOrderCodes.length) parts.push(`codes=${createdOrderCodes.join(",")}`);
-    if (createdOrderIds.length) parts.push(`order_ids=${createdOrderIds.join(",")}`);
-    router.push(`/store/orders/success${parts.length ? `?${parts.join("&")}` : ""}`);
-  };
-
-  // A cancelled or timed-out transfer must never lead to the success screen.
-  useEffect(() => {
-    if (!vietqrModalOpen || createdOrderIds.length === 0) return;
-    let cancelled = false;
-    const showOrder = () => {
-      if (cancelled) return;
-      cancelled = true;
-      setVietqrModalOpen(false);
-      router.push(createdOrderCodes[0] ? `/store/orders/${createdOrderCodes[0]}` : "/store/orders");
-    };
-    const remaining = expiresAt === null ? null : Date.parse(expiresAt) - Date.now();
-    if (remaining !== null && remaining <= 0) {
-      showOrder();
-      return;
-    }
-    const deadlineTimer = remaining === null ? undefined : setTimeout(showOrder, remaining);
-    const check = async () => {
-      try {
-        const orders = await Promise.all(
-          createdOrderIds.map((id) => apiGet<{ status: string }>(`/orders/${id}`)),
-        );
-        if (cancelled) return;
-        if (orders.some(o => o.status === "cancelled" || o.status === "expired")) {
-          showOrder();
-        } else if (orders.every(o => ["paid", "shipped", "delivered"].includes(o.status))) {
-          cancelled = true;
-          handleContinue();
-        }
-      } catch {
-        // transient error: try again on the next tick
-      }
-    };
-    const timer = setInterval(check, 3000);
-    return () => {
-      cancelled = true;
-      clearTimeout(deadlineTimer);
-      clearInterval(timer);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [vietqrModalOpen, createdOrderIds, expiresAt]);
-
   return (
     <div className="flex min-h-screen flex-col bg-[#FAF8F5] text-[#1C1C1C]">
       <Header />
@@ -224,7 +166,7 @@ function CheckoutForm({ currentUser, sessionLoading }: { currentUser: User | nul
             <p className="max-w-sm text-sm leading-7 text-[#6B6761]">One more step to make it yours.<br />Check your details and choose a payment method.</p>
           </div>
         </div>
-        {!isLoaded ? <div role="status" className="flex min-h-64 items-center justify-center gap-3 border border-[#E8E3DB] bg-white p-8 text-sm text-[#6B6761]"><Loader2 className="h-5 w-5 animate-spin text-[#1C1C1C]" />Loading cart...</div> : cartItems.length === 0 ? (
+        {leavingToPay ? <div role="status" className="flex min-h-64 items-center justify-center gap-3 border border-[#E8E3DB] bg-white p-8 text-sm text-[#6B6761]"><Loader2 className="h-5 w-5 animate-spin text-[#1C1C1C]" />Opening the payment page...</div> : !isLoaded ? <div role="status" className="flex min-h-64 items-center justify-center gap-3 border border-[#E8E3DB] bg-white p-8 text-sm text-[#6B6761]"><Loader2 className="h-5 w-5 animate-spin text-[#1C1C1C]" />Loading cart...</div> : cartItems.length === 0 ? (
           <div className="mx-auto my-8 max-w-xl border border-[#E8E3DB] bg-white px-6 py-16 text-center">
             <ShoppingBag className="mx-auto mb-6 h-9 w-9 text-[#1C1C1C]" />
             <h2 className="text-3xl font-medium tracking-tight" style={{ fontFamily: "var(--font-display)" }}>Your bag is empty.</h2>
@@ -256,10 +198,10 @@ function CheckoutForm({ currentUser, sessionLoading }: { currentUser: User | nul
                     <Truck className="h-5 w-5 shrink-0 text-[#1C1C1C]" />
                     <span><span className="block text-sm font-medium">Cash on Delivery (COD)</span><span className="mt-1 block text-xs leading-5 text-[#6B6761]">Pay when your order arrives.</span></span>
                   </label>
-                  <label className={"flex min-h-24 cursor-pointer items-center gap-4 border p-4 transition-colors " + (selectedMethod === "vietqr" ? "border-[#1C1C1C] bg-[#F1ECE4]" : "border-[#E8E3DB] hover:border-[#1C1C1C]")}>
-                    <input type="radio" name="paymentMethod" value="vietqr" disabled={!supportsVietQR} checked={selectedMethod === "vietqr"} onChange={() => setPaymentMethod("vietqr")} className="h-4 w-4 shrink-0 accent-[#1C1C1C]" />
-                    <QrCode className="h-5 w-5 shrink-0 text-[#1C1C1C]" />
-                    <span><span className="block text-sm font-medium">VietQR Banking</span><span className="mt-1 block text-xs leading-5 text-[#6B6761]">{supportsVietQR ? "Scan the code after placing your order. The page updates by itself once the payment is confirmed." : currency === "VND" ? "VietQR requires a rounded transfer amount between 1 and 9,999,999,999 VND." : "Available for VND orders only."}</span></span>
+                  <label className={"flex min-h-24 cursor-pointer items-center gap-4 border p-4 transition-colors " + (selectedMethod === "stripe" ? "border-[#1C1C1C] bg-[#F1ECE4]" : "border-[#E8E3DB] hover:border-[#1C1C1C]")}>
+                    <input type="radio" name="paymentMethod" value="stripe" disabled={!supportsCard} checked={selectedMethod === "stripe"} onChange={() => setPaymentMethod("stripe")} className="h-4 w-4 shrink-0 accent-[#1C1C1C]" />
+                    <CreditCard className="h-5 w-5 shrink-0 text-[#1C1C1C]" />
+                    <span><span className="block text-sm font-medium">Credit or debit card</span><span className="mt-1 block text-xs leading-5 text-[#6B6761]">{supportsCard ? "Pay on Stripe's secure page after placing your order. TrueLook never sees your card number." : currency === "VND" ? `Available for orders from ${formatCurrency(MIN_CARD_AMOUNT)} to ${formatCurrency(MAX_CARD_AMOUNT)}.` : "Available for VND orders only."}</span></span>
                   </label>
                 </div>
               </fieldset>
@@ -296,7 +238,6 @@ function CheckoutForm({ currentUser, sessionLoading }: { currentUser: User | nul
         )}
       </main>
       <Footer />
-      {vietqrData && <VietQRModal vietqrData={vietqrData} expiresAt={expiresAt} isOpen={vietqrModalOpen} onClose={handleContinue} onContinue={handleContinue} />}
     </div>
   );
 }

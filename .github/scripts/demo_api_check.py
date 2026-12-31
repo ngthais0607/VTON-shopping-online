@@ -66,7 +66,7 @@ def main():
     with urlopen(image, timeout=20) as response:
         assert response.status == 200 and response.read().startswith(b"<svg")
 
-    def checkout(method):
+    def checkout(method, key=None):
         return call(
             "/orders/checkout-cart",
             {
@@ -77,6 +77,7 @@ def main():
                 "payment_method": method,
             },
             customer,
+            headers={"Idempotency-Key": key} if key else None,
         )
 
     def stock():
@@ -96,23 +97,25 @@ def main():
         )
         assert updated["status"] == status
 
-    qr = checkout("vietqr")
-    payload = {
-        "transaction_id": "demo-" + secrets.token_hex(8),
-        "amount": qr["vietqr"]["amount"],
-        "content": qr["vietqr"]["memo"],
-    }
+    # Opens and closes one payment page in the Stripe sandbox. Nothing is paid.
+    key = secrets.token_hex(16)
+    before_card = stock()
+    card, again = checkout("stripe", key), checkout("stripe", key)
+    card_id = card["orders"][0]["id"]
+    assert card["checkout_url"].startswith("https://checkout.stripe.com/")
+    assert again["orders"][0]["id"] == card_id
+    assert again["checkout_url"] == card["checkout_url"]
+    assert stock() == before_card - 1
     try:
-        call("/orders/vietqr-webhook", payload)
+        call("/orders/stripe-webhook", {"type": "checkout.session.completed"})
     except HTTPError as error:
-        assert error.code == 401
+        # 503: STRIPE_WEBHOOK_SECRET is empty, so every call is refused.
+        assert error.code in (400, 503)
+        unsigned_webhook = error.code
     else:
-        raise AssertionError("Webhook accepted without a secret")
-    hdr = {"X-Webhook-Secret": values["VIETQR_WEBHOOK_SECRET"]}
-    call("/orders/vietqr-webhook", payload, headers=hdr)
-    call("/orders/vietqr-webhook", payload, headers=hdr)
-    qr_id = qr["orders"][0]["id"]
-    assert call(f"/orders/{qr_id}", token=customer)["status"] == "paid"
+        raise AssertionError("Webhook accepted a call that Stripe did not sign")
+    call(f"/orders/{card_id}/cancel", {}, customer)
+    assert stock() == before_card
     call("/dashboard/metrics", token=admin)
     print(
         json.dumps(
@@ -121,9 +124,9 @@ def main():
                 "image": "MinIO reachable",
                 "cod_cancel_stock_restored": True,
                 "cod_fulfillment": "shipped -> delivered -> paid",
-                "webhook_without_secret": 401,
-                "vietqr": "paid; duplicate transaction accepted idempotently",
-                "created_order_ids": [cod["id"], fulfillment["id"], qr_id],
+                "card": "one order and one payment page for a repeated checkout; cancelled",
+                "unsigned_webhook": unsigned_webhook,
+                "created_order_ids": [cod["id"], fulfillment["id"], card_id],
             }
         )
     )

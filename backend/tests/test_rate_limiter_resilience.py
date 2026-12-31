@@ -1,5 +1,3 @@
-from decimal import Decimal
-
 import redis.exceptions
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
@@ -7,13 +5,10 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
-from app.core.config import get_settings
 from app.core.rate_limiter import limiter
 from app.core.security import hash_password
-from app.features.orders.model import Order, OrderItem
-from app.features.products.model import Product
-from app.features.products.variant_model import ProductVariant
 from app.features.users.model import User
+from tests.order_helpers import make_card_order
 
 
 def test_rate_limiter_configured_with_resilience():
@@ -86,58 +81,10 @@ def test_login_route_survives_redis_outage(client, db_session, monkeypatch):
     assert "access_token" in data
 
 
-def test_webhook_route_survives_redis_outage(client, db_session, monkeypatch):
-    secret = get_settings().vietqr_webhook_secret
-
-    product = Product(
-        name="Resilience Item",
-        slug="resilience-item",
-        price=Decimal("150000.00"),
-        currency="VND",
-        is_active=True,
-    )
-    db_session.add(product)
-    db_session.flush()
-
-    variant = ProductVariant(
-        product_id=product.id,
-        sku="RES-M",
-        size="M",
-        color_name="Black",
-        stock_quantity=10,
-        reserved_quantity=1,
-        sold_quantity=0,
-        is_active=True,
-    )
-    db_session.add(variant)
-    db_session.flush()
-
-    order = Order(
-        customer_name="Buyer",
-        customer_phone="0912345678",
-        shipping_address="123 Street",
-        total_amount=Decimal("150000.00"),
-        currency="VND",
-        status="pending",
-        payment_method="vietqr",
-    )
-    db_session.add(order)
-    db_session.flush()
-
-    item = OrderItem(
-        order_id=order.id,
-        product_id=product.id,
-        variant_id=variant.id,
-        sku=variant.sku,
-        size=variant.size,
-        color_name=variant.color_name,
-        product_name=product.name,
-        quantity=1,
-        unit_price=Decimal("150000.00"),
-        subtotal=Decimal("150000.00"),
-    )
-    db_session.add(item)
-    db_session.commit()
+def test_webhook_route_survives_redis_outage(
+    client, db_session, fake_stripe, monkeypatch
+):
+    session = fake_stripe.pay(make_card_order(db_session, fake_stripe))
 
     def mock_fail_hit(*args, **kwargs):
         raise redis.exceptions.ConnectionError("Redis connection refused")
@@ -145,13 +92,9 @@ def test_webhook_route_survives_redis_outage(client, db_session, monkeypatch):
     monkeypatch.setattr(limiter._limiter, "hit", mock_fail_hit)
 
     response = client.post(
-        "/api/v1/orders/vietqr-webhook",
-        json={
-            "transaction_id": "TXN_RESILIENCE_1",
-            "amount": 150000.0,
-            "content": f"TRUELOOK_{order.id}",
-        },
-        headers={"X-Webhook-Secret": secret},
+        "/api/v1/orders/stripe-webhook",
+        json={"session": session.id},
+        headers={"Stripe-Signature": fake_stripe.signature},
     )
     assert response.status_code == 200
     assert response.json()["status"] == "success"

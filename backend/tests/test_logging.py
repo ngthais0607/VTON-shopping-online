@@ -47,7 +47,7 @@ from arq.logs import default_log_config
 
 importlib.import_module("{module}")
 logging.config.dictConfig(default_log_config(verbose=False))  # arq does this afterwards
-logging.getLogger("app.jobs.orders").info("job finished count=%s", 3)
+logging.getLogger("app.jobs.emails").info("job finished count=%s", 3)
 """
 
 
@@ -86,5 +86,5 @@ def test_500_response_carries_the_id_to_look_up_in_the_logs(failed_request):
 @pytest.mark.parametrize("module", ["app.worker", "app.vton_worker"])
 def test_worker_info_line_has_time_level_and_module(module):
     output = _run(WORKER_PROCESS.format(module=module)).stderr
-    pattern = r"INFO app\.jobs\.orders \[-\] job finished count=3"
+    pattern = r"INFO app\.jobs\.emails \[-\] job finished count=3"
     assert len(_lines(output, pattern)) == 1, output

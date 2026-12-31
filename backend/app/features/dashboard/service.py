@@ -138,9 +138,11 @@ def get_recent_orders(db: Session, limit: int) -> list[RecentOrderSummary]:
             Order.currency,
             Order.status,
             Order.created_at,
-            case((_has_payment(), "paid"), else_=latest_payment_status).label(
-                "payment_status"
-            ),
+            case(
+                (Order.payments.any(Payment.status == "refunded"), "refunded"),
+                (_has_payment(), "paid"),
+                else_=latest_payment_status,
+            ).label("payment_status"),
         )
         .order_by(Order.created_at.desc(), Order.id.desc())
         .limit(limit)

@@ -24,6 +24,38 @@ it('lists only the transitions the backend allows', () => {
   expect(getNextStatuses(order({ status: 'expired', payment_method: 'vietqr' }))).toEqual([]);
 });
 
+it.each([
+  ['pending', ['cancelled']],
+  ['paid', ['shipped', 'cancelled']],
+  ['shipped', ['delivered', 'cancelled']],
+  ['delivered', ['cancelled']],
+] as const)('leaves payment and expiry of a %s card order to Stripe', (status, next) => {
+  expect(getNextStatuses(order({ payment_method: 'stripe', status }))).toEqual(next);
+});
+
+it.each([
+  ['paid', 'paid', /card payment of 470\.000\s₫ is refunded in full/i],
+  ['shipped', 'paid', /card payment of 470\.000\s₫ is refunded in full/i],
+  ['pending', 'pending', /if the customer has just paid, the payment is refunded/i],
+] as const)('says what happens to the money before a %s card order is cancelled', (status, payment_status, text) => {
+  const card = order({ payment_method: 'stripe', status, payment_status, total: 470000, total_amount: 470000 });
+  render(<QuickStatusModal order={card} isOpen onClose={() => {}} onStatusUpdated={() => {}} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel order' }));
+  expect(screen.getByText(text)).toBeInTheDocument();
+  expect(put).not.toHaveBeenCalled();
+});
+
+it.each([
+  { payment_method: 'cod', status: 'paid', payment_status: 'paid' },
+  { payment_method: 'vietqr', status: 'paid', payment_status: 'paid' },
+  { payment_method: 'stripe', status: 'paid', payment_status: 'refunded' },
+] as const)('promises no refund that the shop does not make: $payment_method $payment_status', patch => {
+  render(<QuickStatusModal order={order(patch)} isOpen onClose={() => {}} onStatusUpdated={() => {}} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel order' }));
+  expect(screen.getByText(/cannot be undone/)).toBeInTheDocument();
+  expect(screen.queryByText(/refund/i)).toBeNull();
+});
+
 it('excludes manual payment once the VietQR deadline has passed', () => {
   const overdue = order({ payment_method: 'vietqr', status: 'pending', expires_at: '2021-05-01T00:00:00Z' });
   expect(getNextStatuses(overdue)).toEqual(['cancelled', 'expired']);
@@ -63,14 +95,13 @@ it('requires confirmation before cancelling', async () => {
 it.each([
   { action: /Mark as paid/, confirm: 'Yes, mark as paid', status: 'paid' },
   { action: /Mark as expired/, confirm: 'Yes, mark as expired', status: 'expired' },
-])('asks before marking a transfer order as $status and shows what to match', async ({ action, confirm, status }) => {
+])('asks before marking an old transfer order as $status and shows the amount to match', async ({ action, confirm, status }) => {
   put.mockResolvedValue({});
-  const pending = order({ payment_method: 'vietqr', status: 'pending', total: 1250000, total_amount: 1250000, payment_memo: 'TL5' });
+  const pending = order({ payment_method: 'vietqr', status: 'pending', total: 1250000, total_amount: 1250000 });
   render(<QuickStatusModal order={pending} isOpen onClose={() => {}} onStatusUpdated={() => {}} />);
   fireEvent.click(screen.getByRole('button', { name: action }));
   expect(put).not.toHaveBeenCalled();
   expect(screen.getByText(/1\.250\.000/)).toBeInTheDocument();
-  expect(screen.getByText('TL5')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: confirm }));
   await waitFor(() => expect(put).toHaveBeenCalledWith('/orders/5/status', { status }));
 });
@@ -83,11 +114,10 @@ it('goes back to the list of steps without saving', () => {
   expect(put).not.toHaveBeenCalled();
 });
 
-it('asks for the cash, not a transfer memo, before marking a COD order as paid', () => {
-  render(<QuickStatusModal order={order({ status: 'shipped', total: 300000, total_amount: 300000, payment_memo: null })} isOpen onClose={() => {}} onStatusUpdated={() => {}} />);
+it('shows the cash to check before marking a COD order as paid', () => {
+  render(<QuickStatusModal order={order({ status: 'shipped', total: 300000, total_amount: 300000 })} isOpen onClose={() => {}} onStatusUpdated={() => {}} />);
   fireEvent.click(screen.getByRole('button', { name: /Mark as paid/ }));
   expect(screen.getByText(/300\.000/)).toBeInTheDocument();
-  expect(screen.queryByText(/memo/i)).not.toBeInTheDocument();
 });
 
 it('withdraws the payment question when the transfer window closes meanwhile', () => {

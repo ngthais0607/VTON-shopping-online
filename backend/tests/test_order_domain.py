@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -10,6 +10,7 @@ from app.features.orders.domain import (
     aggregate_cart_items,
     apply_order_transition,
     available_stock,
+    awaiting_card_payment,
 )
 from app.features.orders.model import Order, OrderItem, Payment
 from app.features.orders.schemas import CartItemRequest
@@ -60,7 +61,7 @@ def _order(method: str, status: str) -> tuple[Order, Product, ProductVariant]:
 
 
 def test_available_stock_excludes_reserved_and_sold():
-    _, _, variant = _order("vietqr", "pending")
+    _, _, variant = _order("stripe", "pending")
     assert available_stock(variant) == 4
 
 
@@ -83,6 +84,9 @@ def test_non_positive_cart_quantity_is_rejected(quantity):
 @pytest.mark.parametrize(
     ("method", "initial", "target", "sold"),
     [
+        ("stripe", "pending", OrderStatus.PAID, 3),
+        ("stripe", "pending", OrderStatus.CANCELLED, 1),
+        ("stripe", "pending", OrderStatus.EXPIRED, 1),
         ("vietqr", "pending", OrderStatus.PAID, 3),
         ("vietqr", "pending", OrderStatus.CANCELLED, 1),
         ("vietqr", "pending", OrderStatus.EXPIRED, 1),
@@ -103,6 +107,9 @@ def test_allowed_transition_releases_reservation(method, initial, target, sold):
 @pytest.mark.parametrize(
     ("method", "initial", "target"),
     [
+        ("stripe", "pending", OrderStatus.CONFIRMED),
+        ("stripe", "paid", OrderStatus.PAID),
+        ("stripe", "expired", OrderStatus.PAID),
         ("vietqr", "pending", OrderStatus.CONFIRMED),
         ("cod", "confirmed", OrderStatus.EXPIRED),
         ("vietqr", "paid", OrderStatus.PAID),
@@ -131,6 +138,59 @@ def test_expiration_marks_pending_payments_expired():
     assert [payment.status for payment in order.payments] == ["expired", "paid"]
 
 
+@pytest.mark.parametrize("target", [OrderStatus.CANCELLED, OrderStatus.EXPIRED])
+def test_card_order_is_released_only_after_its_payment_page_is_closed(target):
+    order, _, variant = _order("stripe", "pending")
+    order.payments = [Payment(status="pending", amount=40)]
+
+    with pytest.raises(ConflictError) as refused:
+        apply_order_transition(order, target)
+    assert refused.value.code == "card_payment_open"
+    assert (order.status, variant.reserved_quantity) == ("pending", 2)
+
+    order.payments[0].status = target.value
+    apply_order_transition(order, target)
+    assert (order.status, variant.reserved_quantity) == (target.value, 0)
+
+
+@pytest.mark.parametrize("status", ["paid", "shipped", "delivered"])
+def test_paid_card_order_is_cancelled_only_after_its_refund(status):
+    order, _, variant = _order("stripe", status)
+    order.paid_at = datetime.now(timezone.utc)
+    variant.reserved_quantity, variant.sold_quantity = 0, 2
+    order.payments = [Payment(status="paid", amount=40)]
+
+    with pytest.raises(ConflictError) as refused:
+        apply_order_transition(order, OrderStatus.CANCELLED)
+    assert refused.value.code == "card_payment_open"
+    assert (order.status, variant.sold_quantity) == (status, 2)
+
+    order.payments[0].status = "refunded"
+    apply_order_transition(order, OrderStatus.CANCELLED)
+    assert (order.status, variant.sold_quantity) == ("cancelled", 0)
+
+
+@pytest.mark.parametrize(
+    ("method", "status", "minutes_left", "waiting"),
+    [
+        ("stripe", "pending", 1, True),
+        ("stripe", "pending", 0, False),
+        ("stripe", "pending", -1, False),
+        ("stripe", "paid", 1, False),
+        ("stripe", "cancelled", 1, False),
+        ("vietqr", "pending", 1, False),
+        ("cod", "confirmed", 1, False),
+    ],
+)
+def test_only_an_unpaid_card_order_before_its_deadline_awaits_payment(
+    method, status, minutes_left, waiting
+):
+    order, _, _ = _order(method, status)
+    now = datetime.now(timezone.utc)
+    order.expires_at = now + timedelta(minutes=minutes_left)
+    assert awaiting_card_payment(order, now) is waiting
+
+
 def test_cod_pending_to_confirmed_preserves_reservation_and_available_stock():
     order, _, variant = _order("cod", "pending")
     # Initial: stock=7, reserved=2, sold=1 -> available=4
@@ -142,7 +202,7 @@ def test_cod_pending_to_confirmed_preserves_reservation_and_available_stock():
 
 
 def test_inconsistent_negative_counters_raises_inventory_state_inconsistent():
-    order, _, variant = _order("vietqr", "pending")
+    order, _, variant = _order("stripe", "pending")
     variant.reserved_quantity = 1  # order quantity is 2, so reserved is insufficient
     with pytest.raises(ConflictError) as exc_info:
         apply_order_transition(order, OrderStatus.CANCELLED)

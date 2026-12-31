@@ -1,5 +1,6 @@
 import re
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -27,7 +28,9 @@ class CheckoutCommand(BaseModel):
     customer_phone: str
     shipping_address: str
     notes: str | None = Field(default=None, max_length=2000)
-    payment_method: OrderPaymentMethod = OrderPaymentMethod.VIETQR
+    payment_method: Literal[OrderPaymentMethod.STRIPE, OrderPaymentMethod.COD] = (
+        OrderPaymentMethod.STRIPE
+    )
 
     @field_validator("items")
     @classmethod
@@ -78,31 +81,6 @@ class CheckoutCommand(BaseModel):
 
 class OrderPatchStatus(BaseModel):
     status: OrderStatus
-
-
-class VietQRResponse(BaseModel):
-    qr_url: str
-    bank_id: str
-    bank_name: str
-    account_no: str
-    account_name: str
-    memo: str
-    amount: int
-
-
-class VietQRWebhookPayload(BaseModel):
-    transaction_id: str = Field(min_length=1, max_length=100)
-    amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2, allow_inf_nan=False)
-    content: str = Field(min_length=1, max_length=500)
-    account_number: str | None = None
-    bank_code: str | None = None
-    transacted_at: UtcDatetime | None = None
-
-
-class VietQRWebhookResponse(BaseModel):
-    status: str
-    message: str
-    order_ids: list[int]
 
 
 class LatePaymentResponse(BaseModel):
@@ -158,8 +136,6 @@ class OrderResponse(BaseModel):
     notes: str | None
     payment_method: OrderPaymentMethod
     payment_status: str
-    # What the bank transfer must say. Only VietQR orders have one.
-    payment_memo: str | None = None
     expires_at: UtcDatetime | None
     paid_at: UtcDatetime | None
     created_at: UtcDatetime | None
@@ -171,7 +147,19 @@ class CheckoutResponse(BaseModel):
     orders: list[OrderResponse]
     total_amount: float
     payment_method: OrderPaymentMethod
-    vietqr: VietQRResponse | None = None
+    # Where to pay by card. None for a card order means: ask again from the order page.
+    checkout_url: str | None = None
+
+
+class OrderPaymentResponse(BaseModel):
+    status: OrderStatus
+    payment_status: str
+    # Where to pay by card, while that is still possible.
+    checkout_url: str | None = None
+
+
+class StripeWebhookResponse(BaseModel):
+    status: str
 
 
 class TrackingStep(BaseModel):
@@ -180,11 +168,6 @@ class TrackingStep(BaseModel):
     description: str
     completed: bool
     timestamp: UtcDatetime | None
-
-
-class TrackingResponse(OrderResponse):
-    timeline: list[TrackingStep]
-    vietqr: VietQRResponse | None = None
 
 
 def mask_customer_name(name: str | None) -> str:
@@ -234,6 +217,5 @@ class PublicTrackingResponse(BaseModel):
     paid_at: UtcDatetime | None = None
     timeline: list[TrackingStep] = []
     items: list[PublicTrackingItem] = []
-    vietqr: VietQRResponse | None = None
     customer_name: str
     customer_phone: str

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { getOrderStatusPresentation } from "@/lib/order-status";
+import { getAdminStatus, getOrderStatusPresentation } from "@/lib/order-status";
 import { OrderStatus } from "@/lib/types";
 
 
@@ -10,6 +10,12 @@ describe("getOrderStatusPresentation", () => {
       label: "COD Confirmed",
       tone: "blue",
     });
+  });
+
+  it("tells returned money apart from received money and from a problem", () => {
+    expect(getAdminStatus("refunded")).toEqual({ label: "Refunded", tone: "slate" });
+    expect(getAdminStatus("paid").tone).toBe("green");
+    expect(getAdminStatus("amount_mismatch")).toEqual({ label: "Amount mismatch", tone: "red" });
   });
 
   it("returns metadata for every order status", () => {

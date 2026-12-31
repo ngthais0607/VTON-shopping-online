@@ -131,7 +131,8 @@ export interface Category {
 }
 
 export type OrderStatus = "pending" | "confirmed" | "paid" | "shipped" | "delivered" | "cancelled" | "expired";
-export type OrderPaymentMethod = "vietqr" | "cod";
+/** "vietqr" is only on orders from before card payment. */
+export type OrderPaymentMethod = "stripe" | "cod" | "vietqr";
 
 export interface OrderItem {
   id: number;
@@ -161,8 +162,6 @@ export interface Order {
   status: OrderStatus;
   payment_method: OrderPaymentMethod;
   payment_status: string;
-  /** What the bank transfer must say. Null for COD. */
-  payment_memo?: string | null;
   customer_name: string;
   customer_phone: string;
   shipping_address: string;
@@ -257,17 +256,7 @@ export interface CheckoutCommand {
   customer_phone: string;
   shipping_address: string;
   notes?: string | null;
-  payment_method: OrderPaymentMethod;
-}
-
-export interface VietQRData {
-  qr_url: string;
-  bank_id: string;
-  bank_name: string;
-  account_no: string;
-  account_name: string;
-  memo: string;
-  amount: number;
+  payment_method: Exclude<OrderPaymentMethod, "vietqr">;
 }
 
 export interface CheckoutResponse {
@@ -275,7 +264,15 @@ export interface CheckoutResponse {
   orders: Order[];
   total_amount: number;
   payment_method: OrderPaymentMethod;
-  vietqr?: VietQRData | null;
+  /** Stripe's page for this order. Null for COD, and when it cannot be paid right now. */
+  checkout_url?: string | null;
+}
+
+/** What Stripe says about a card order. */
+export interface OrderPayment {
+  status: OrderStatus;
+  payment_status: string;
+  checkout_url: string | null;
 }
 
 export interface PublicTrackingItem {
@@ -306,7 +303,6 @@ export interface PublicTrackingResponse {
     timestamp: string | null;
   }[];
   items: PublicTrackingItem[];
-  vietqr?: VietQRData | null;
   customer_name: string;
   customer_phone: string;
   id?: number | string;

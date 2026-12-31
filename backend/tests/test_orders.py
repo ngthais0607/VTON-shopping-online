@@ -42,7 +42,7 @@ def test_admin_order_list_uses_page_contract(client, db_session, mock_admin_auth
 
 def test_order_lookup_hides_another_customers_order(client, db_session, mock_user_auth):
     product = make_product(
-        db_session, name="Hidden order", price=20, currency="VND", stock_quantity=2
+        db_session, name="Hidden order", price=20_000, currency="VND", stock_quantity=2
     )
     persist(db_session, product)
     created = client.post(
@@ -92,7 +92,7 @@ def test_order_list_paginates_newest_first(
     client, db_session, mock_user_auth, mock_admin_auth
 ):
     product = make_product(
-        db_session, name="Page order", price=12, currency="VND", stock_quantity=4
+        db_session, name="Page order", price=20_000, currency="VND", stock_quantity=4
     )
     persist(db_session, product)
     first = _checkout(client, product)
@@ -125,7 +125,7 @@ def test_missing_order_uses_common_not_found_body(client, db_session, mock_user_
     assert response.json()["code"] == "order_not_found"
 
 
-def _checkout(client, target, quantity=1, payment_method="vietqr", **overrides):
+def _checkout(client, target, quantity=1, payment_method="stripe", **overrides):
     if hasattr(target, "variants") and target.variants:
         variant_id = target.variants[0].id
     elif hasattr(target, "id"):
@@ -150,7 +150,7 @@ def test_create_order_success(client, db_session, mock_user_auth):
     product = make_product(
         db_session,
         name="Mũ bảo hiểm Test",
-        price=50.0,
+        price=50_000,
         currency="VND",
         stock_quantity=10,
         reserved_quantity=0,
@@ -216,7 +216,7 @@ def test_update_order_status_to_paid(
     persist(db_session, product)
 
     # 2. User đặt hàng (sẽ giữ chỗ 2 sản phẩm trong kho)
-    resp_create = _checkout(client, product, quantity=2)
+    resp_create = _checkout(client, product, quantity=2, payment_method="cod")
     order_id = resp_create.json()["orders"][0]["id"]
 
     # 3. Admin cập nhật trạng thái đơn hàng sang "paid"
@@ -242,7 +242,7 @@ def test_update_order_status_to_cancelled(
     product = make_product(
         db_session,
         name="Giày thể thao Test",
-        price=80.0,
+        price=80_000,
         currency="VND",
         stock_quantity=10,
         reserved_quantity=0,
@@ -270,7 +270,7 @@ def test_update_order_status_to_cancelled(
 
 def _create_trackable_order(client, db_session, mock_user_auth):
     product = make_product(
-        db_session, name="Track Watch", price=150.0, currency="VND", stock_quantity=5
+        db_session, name="Track Watch", price=150_000, currency="VND", stock_quantity=5
     )
     persist(db_session, product)
 
@@ -307,8 +307,7 @@ def test_track_order_public_by_public_code(client, db_session, mock_user_auth):
     timeline_copy = " ".join(
         step["description"] for step in response.json()["timeline"]
     )
-    assert "Automated" not in timeline_copy
-    assert "administrator" in timeline_copy
+    assert "Waiting for your card payment." in timeline_copy
 
 
 def test_private_order_by_id_requires_auth_and_ownership(
@@ -355,26 +354,6 @@ def test_private_order_by_id_requires_auth_and_ownership(
     assert res_other.status_code == 404
 
 
-def test_vietqr_webhook_rejects_unauthenticated_request(
-    client, db_session, mock_user_auth
-):
-    order_id = _create_trackable_order(client, db_session, mock_user_auth)
-    app.dependency_overrides.pop(get_current_user, None)
-
-    response = client.post(
-        "/api/v1/orders/vietqr-webhook",
-        json={
-            "content": f"LUXESTORE_{order_id}",
-            "amount": 150.0,
-            "transaction_id": "TXN_TEST_999",
-        },
-    )
-
-    assert response.status_code == 401
-    order = db_session.query(Order).filter(Order.id == order_id).one()
-    assert order.status == "pending"
-
-
 def test_public_expire_route_is_removed(client, db_session, mock_user_auth):
     order_id = _create_trackable_order(client, db_session, mock_user_auth)
     app.dependency_overrides.pop(get_current_user, None)
@@ -390,7 +369,7 @@ def test_checkout_persists_fulfillment_fields(client, db_session, mock_user_auth
     product = make_product(
         db_session,
         name="Fulfillment Test",
-        price=25.0,
+        price=25_000,
         currency="VND",
         stock_quantity=5,
     )
@@ -407,16 +386,16 @@ def test_checkout_persists_fulfillment_fields(client, db_session, mock_user_auth
         data["shipping_address"] == order.shipping_address == "123 Test Street, Hanoi"
     )
     assert data["notes"] == order.notes == "Leave at reception"
-    assert data["payment_method"] == order.payment_method == "vietqr"
+    assert data["payment_method"] == order.payment_method == "stripe"
 
 
-def test_vietqr_checkout_is_pending_and_expires(client, db_session, mock_user_auth):
+def test_card_checkout_is_pending_and_expires(client, db_session, mock_user_auth):
     product = make_product(
-        db_session, name="VietQR Test", price=25.0, currency="VND", stock_quantity=5
+        db_session, name="Card Test", price=25_000, currency="VND", stock_quantity=5
     )
     persist(db_session, product)
 
-    response = _checkout(client, product, payment_method="vietqr")
+    response = _checkout(client, product, payment_method="stripe")
 
     data = response.json()["orders"][0]
     assert data["status"] == "pending"
@@ -436,11 +415,11 @@ def test_cod_checkout_is_confirmed_without_expiration(
     data = response.json()["orders"][0]
     assert data["status"] == "confirmed"
     assert data["expires_at"] is None
-    assert "vietqr" not in response.json()
+    assert response.json()["checkout_url"] is None
 
     tracking_response = client.get(f"/api/v1/orders/track/{data['public_code']}")
     assert tracking_response.status_code == 200
-    assert "vietqr" not in tracking_response.json()
+    assert tracking_response.json()["expires_at"] is None
 
 
 def test_checkout_rejects_unknown_payment_method_with_422(
@@ -473,7 +452,7 @@ def test_enqueue_failure_does_not_rollback_committed_order(
     client, db_session, mock_user_auth, fake_order_queue
 ):
     product = make_product(
-        db_session, name="Queue Failure", price=25.0, currency="VND", stock_quantity=5
+        db_session, name="Queue Failure", price=25_000, currency="VND", stock_quantity=5
     )
     persist(db_session, product)
 
@@ -495,9 +474,7 @@ def test_enqueue_failure_does_not_rollback_committed_order(
 @pytest.mark.parametrize(
     ("payment_method", "new_status", "expected_reserved", "expected_sold"),
     [
-        ("vietqr", "paid", 0, 2),
-        ("vietqr", "cancelled", 0, 0),
-        ("vietqr", "expired", 0, 0),
+        ("stripe", "cancelled", 0, 0),
         ("cod", "paid", 0, 2),
         ("cod", "cancelled", 0, 0),
     ],
@@ -515,7 +492,7 @@ def test_allowed_order_transitions_update_inventory(
     product = make_product(
         db_session,
         name=f"Transition {payment_method} {new_status}",
-        price=30,
+        price=30_000,
         currency="VND",
         stock_quantity=5,
     )
@@ -536,11 +513,11 @@ def test_allowed_order_transitions_update_inventory(
 @pytest.mark.parametrize(
     ("payment_method", "initial_terminal", "rejected_status"),
     [
-        ("vietqr", "paid", "pending"),
-        ("vietqr", "expired", "paid"),
+        ("cod", "paid", "pending"),
+        ("stripe", "cancelled", "paid"),
         ("cod", None, "expired"),
-        ("vietqr", None, "confirmed"),
-        ("vietqr", "paid", "paid"),
+        ("stripe", None, "confirmed"),
+        ("cod", "paid", "paid"),
     ],
 )
 def test_rejected_order_transitions_do_not_mutate_inventory(
@@ -555,7 +532,7 @@ def test_rejected_order_transitions_do_not_mutate_inventory(
     product = make_product(
         db_session,
         name=f"Rejected {payment_method} {rejected_status}",
-        price=30,
+        price=30_000,
         currency="VND",
         stock_quantity=5,
     )
@@ -600,7 +577,7 @@ def test_rejected_transition_service_does_not_mutate_inventory():
         total_amount=60,
         currency="USD",
         status="paid",
-        payment_method="vietqr",
+        payment_method="stripe",
         customer_name="Customer",
         customer_phone="1",
         shipping_address="Address",
@@ -617,7 +594,11 @@ def test_unknown_order_status_returns_422(
     client, db_session, mock_user_auth, mock_admin_auth
 ):
     product = make_product(
-        db_session, name="Unknown status", price=30, currency="VND", stock_quantity=5
+        db_session,
+        name="Unknown status",
+        price=30_000,
+        currency="VND",
+        stock_quantity=5,
     )
     persist(db_session, product)
     checkout = _checkout(client, product)
@@ -632,7 +613,11 @@ def test_unknown_order_status_returns_422(
 
 def test_duplicate_cart_items_are_aggregated(client, db_session, mock_user_auth):
     product = make_product(
-        db_session, name="Duplicate cart", price=20, currency="VND", stock_quantity=10
+        db_session,
+        name="Duplicate cart",
+        price=20_000,
+        currency="VND",
+        stock_quantity=10,
     )
     persist(db_session, product)
     payload = {
@@ -643,7 +628,7 @@ def test_duplicate_cart_items_are_aggregated(client, db_session, mock_user_auth)
         "customer_name": "Duplicate Buyer",
         "customer_phone": "0912345678",
         "shipping_address": "123 Duplicate Street, Hanoi",
-        "payment_method": "vietqr",
+        "payment_method": "stripe",
     }
 
     response = client.post("/api/v1/orders/checkout-cart", json=payload)
@@ -656,7 +641,7 @@ def test_duplicate_cart_items_are_aggregated(client, db_session, mock_user_auth)
 
 
 def test_invalid_item_rolls_back_all_orders_and_reservations(
-    client, db_session, mock_user_auth
+    client, db_session, fake_stripe, mock_user_auth
 ):
     product = make_product(
         db_session, name="Atomic cart", price=20, currency="VND", stock_quantity=10
@@ -670,7 +655,7 @@ def test_invalid_item_rolls_back_all_orders_and_reservations(
         "customer_name": "Atomic Buyer",
         "customer_phone": "0912345678",
         "shipping_address": "123 Atomic Street, Hanoi",
-        "payment_method": "vietqr",
+        "payment_method": "stripe",
     }
 
     checkout = CheckoutCommand(**payload)
@@ -682,6 +667,7 @@ def test_invalid_item_rolls_back_all_orders_and_reservations(
             checkout,
             AsyncMock(),
             background_tasks=BackgroundTasks(),
+            gateway=fake_stripe,
         )
 
     assert db_session.query(Order).count() == 0
@@ -700,7 +686,7 @@ def test_out_of_stock_returns_409(client, db_session, mock_user_auth):
 
 
 def test_checkout_enqueues_emails_only_after_commit(
-    client, db_session, mock_user_auth, fake_order_queue
+    client, db_session, fake_stripe, mock_user_auth, fake_order_queue
 ):
     product = make_product(
         db_session, name="Commit ordering", price=20, currency="VND", stock_quantity=2
@@ -722,6 +708,7 @@ def test_checkout_enqueues_emails_only_after_commit(
         customer_name="Buyer",
         customer_phone="0912345678",
         shipping_address="123 Test Street, Hanoi",
+        payment_method="cod",
     )
     import asyncio
 
@@ -733,6 +720,7 @@ def test_checkout_enqueues_emails_only_after_commit(
             command,
             fake_order_queue,
             background_tasks=background_tasks,
+            gateway=fake_stripe,
         )
 
     assert response.orders[0].product_id == product.id
@@ -756,7 +744,7 @@ def test_payment_email_failure_does_not_fail_committed_status_update(
         stock_quantity=2,
     )
     persist(db_session, product)
-    checkout = _checkout(client, product)
+    checkout = _checkout(client, product, payment_method="cod")
     order_id = checkout.json()["orders"][0]["id"]
 
     fake_order_queue.enqueue.side_effect = RuntimeError("redis down")
@@ -770,7 +758,11 @@ def test_orders_created_with_unique_public_code_and_trackable(
     client, db_session, mock_user_auth
 ):
     product = make_product(
-        db_session, name="Trackable Item", price=50, currency="VND", stock_quantity=5
+        db_session,
+        name="Trackable Item",
+        price=50_000,
+        currency="VND",
+        stock_quantity=5,
     )
     persist(db_session, product)
     res = client.post(
@@ -803,7 +795,7 @@ def test_order_response_raises_when_public_code_is_missing(db_session):
         customer_name="Test",
         customer_phone="123",
         shipping_address="Address",
-        payment_method="vietqr",
+        payment_method="stripe",
         total_amount=100.0,
     )
     # Explicitly clear public_code
@@ -818,10 +810,10 @@ def test_new_order_leaves_legacy_product_columns_null(
     client, db_session, mock_user_auth
 ):
     product1 = make_product(
-        db_session, name="Item A", price=50, currency="VND", stock_quantity=5
+        db_session, name="Item A", price=50_000, currency="VND", stock_quantity=5
     )
     product2 = make_product(
-        db_session, name="Item B", price=30, currency="VND", stock_quantity=5
+        db_session, name="Item B", price=30_000, currency="VND", stock_quantity=5
     )
     persist(db_session, product1)
     persist(db_session, product2)
@@ -835,14 +827,14 @@ def test_new_order_leaves_legacy_product_columns_null(
             "customer_name": "Buyer",
             "customer_phone": "0987654321",
             "shipping_address": "Test Address",
-            "payment_method": "vietqr",
+            "payment_method": "stripe",
         },
     )
     assert res.status_code == 201
     order_data = res.json()["orders"][0]
     assert order_data["product_name"] == "Item A and 1 more"
     assert order_data["quantity"] == 3
-    assert order_data["unit_price"] == 50.0
+    assert order_data["unit_price"] == 50_000
 
     order_db = db_session.query(Order).filter(Order.id == order_data["id"]).first()
     assert order_db.product_id is None

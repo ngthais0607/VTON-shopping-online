@@ -2,6 +2,7 @@
 
 import pytest
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import IntegrityError
 
 from alembic import command
 from tests.schema_helpers import (
@@ -12,6 +13,7 @@ from tests.schema_helpers import (
 
 BEFORE_CLEANUP = "f4a5b6c7d8e9"
 CLEANUP = "a5b6c7d8e9f0"
+REFUNDS = "b6c7d8e9f0a1"
 
 
 @pytest.fixture
@@ -99,3 +101,43 @@ def test_cleanup_can_be_undone(url):
 
     command.downgrade(alembic_config(url), BEFORE_CLEANUP)
     assert describe_schema(url) == before
+
+
+def test_refunds_are_stored_and_the_migration_can_be_undone(url):
+    command.upgrade(alembic_config(url), CLEANUP)
+    before = describe_schema(url)
+    engine = create_engine(url)
+    with engine.begin() as db:
+        db.execute(
+            text(
+                "INSERT INTO orders (id, public_code, total_amount, currency, status, "
+                "customer_name, customer_phone, shipping_address, payment_method, "
+                "created_at) VALUES (1, 'old', 10, 'VND', 'cancelled', 'Buyer', '09', "
+                "'1 Street', 'stripe', '2026-12-31 00:00:00')"
+            )
+        )
+        db.execute(
+            text(
+                "INSERT INTO payments (order_id, provider, amount, currency, status, "
+                "created_at) VALUES (1, 'stripe', 10, 'VND', 'paid', "
+                "'2026-12-31 00:00:00')"
+            )
+        )
+    refund = text("UPDATE payments SET status = 'refunded', checkout_url = :page")
+    # Stripe promises no length for the address of its page.
+    page = {"page": "https://checkout.stripe.com/c/pay/cs_test#" + "x" * 3000}
+    with pytest.raises(IntegrityError), engine.begin() as db:
+        db.execute(refund, page)
+
+    command.upgrade(alembic_config(url), REFUNDS)
+    with engine.begin() as db:
+        db.execute(refund, page)
+    with pytest.raises(IntegrityError), engine.begin() as db:
+        db.execute(text("UPDATE payments SET amount = -1"))
+
+    command.downgrade(alembic_config(url), CLEANUP)
+    assert describe_schema(url) == before
+    with engine.connect() as db:
+        payment = db.execute(text("SELECT status, checkout_url FROM payments")).one()
+    engine.dispose()
+    assert tuple(payment) == ("paid", None)

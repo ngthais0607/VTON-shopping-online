@@ -10,8 +10,6 @@ def _make_auth_settings(**overrides) -> Settings:
         "secret_key": "a" * 32,
         "minio_access_key": "test_access",
         "minio_secret_key": "test_secret",
-        "vietqr_bank_id": "test_bank",
-        "vietqr_account_no": "test_acc",
     }
     defaults.update(overrides)
     return Settings(**defaults)

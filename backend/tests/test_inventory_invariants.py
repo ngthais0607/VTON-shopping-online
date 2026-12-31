@@ -58,11 +58,11 @@ def test_inconsistent_inventory_fails_without_changing_order(status, paid, targe
 
 @settings(max_examples=150, deadline=None)
 @given(
-    method=st.sampled_from(["cod", "vietqr"]),
+    method=st.sampled_from(["cod", "stripe"]),
     transitions=st.lists(st.sampled_from(list(OrderStatus)), max_size=45),
 )
 def test_random_transitions_preserve_inventory_and_other_orders(method, transitions):
-    order, _, variant = _order(method, "pending" if method == "vietqr" else "confirmed")
+    order, _, variant = _order(method, "pending" if method == "stripe" else "confirmed")
     # Two reserved and one sold belong to OTHER orders sharing this variant.
     variant.stock_quantity = 8
     variant.reserved_quantity = 4
@@ -126,7 +126,7 @@ def test_repaying_cod_after_delivery_does_not_sell_twice():
 def test_duplicate_variant_lines_accumulate_instead_of_overwriting(target):
     from app.features.orders.model import OrderItem
 
-    order, _, variant = _order("vietqr", "pending")
+    order, _, variant = _order("stripe", "pending")
     order.items[0].quantity = 1
     order.items.append(OrderItem(variant=variant, variant_id=variant.id, quantity=1))
     apply_order_transition(order, target)
@@ -138,7 +138,7 @@ def test_duplicate_variant_lines_accumulate_instead_of_overwriting(target):
 def test_duplicate_variant_lines_validate_total_before_any_mutation():
     from app.features.orders.model import OrderItem
 
-    order, _, variant = _order("vietqr", "pending")
+    order, _, variant = _order("stripe", "pending")
     order.items[0].quantity = 1
     order.items.append(OrderItem(variant=variant, variant_id=variant.id, quantity=1))
     variant.reserved_quantity = 1

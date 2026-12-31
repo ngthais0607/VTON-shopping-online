@@ -29,7 +29,7 @@ def make_order_for_user(
     user_id: int,
     product,
     status: str = "paid",
-    payment_method: str = "vietqr",
+    payment_method: str = "stripe",
 ) -> Order:
     order = Order(
         user_id=user_id,
@@ -144,7 +144,7 @@ def test_create_review_verified_buyer(client, mock_user_auth, db_session):
     product = persist_product(
         db_session,
         name="Verified Product Test",
-        price=199.99,
+        price=199_000,
         stock_quantity=20,
     )
 
@@ -155,7 +155,7 @@ def test_create_review_verified_buyer(client, mock_user_auth, db_session):
             "customer_name": "Verified Buyer",
             "customer_phone": "0912345678",
             "shipping_address": "123 Review Street, Hanoi",
-            "payment_method": "vietqr",
+            "payment_method": "stripe",
         },
     )
     assert order_resp.status_code == 201

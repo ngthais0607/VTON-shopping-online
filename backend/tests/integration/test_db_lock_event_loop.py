@@ -101,7 +101,7 @@ async def test_event_loop_remains_responsive_during_db_lock_wait(monkeypatch):
                 "customer_name": "Test User",
                 "customer_phone": "0912345678",
                 "shipping_address": "123 Street",
-                "payment_method": "vietqr",
+                "payment_method": "cod",
             }
 
             checkout_task = asyncio.create_task(

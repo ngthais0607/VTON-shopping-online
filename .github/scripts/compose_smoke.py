@@ -46,9 +46,6 @@ class SmokeStack:
             "SECRET_KEY": secrets.token_hex(32),
             "MINIO_ROOT_USER": "smokeadmin",
             "MINIO_ROOT_PASSWORD": secrets.token_hex(20),
-            "VIETQR_BANK_ID": "MB",
-            "VIETQR_ACCOUNT_NO": "0000000000",
-            "VIETQR_WEBHOOK_SECRET": secrets.token_hex(32),
             "APP_ENV": "development",
             "REFRESH_COOKIE_SECURE": "false",
             "EMAILS_ENABLED": "false",
@@ -84,7 +81,7 @@ class SmokeStack:
                     "MARIADB_",
                     "MINIO_",
                     "REDIS_",
-                    "VIETQR_",
+                    "STRIPE_",
                     "NEXT_PUBLIC_",
                     "SMTP_",
                     "EMAILS_",
@@ -93,7 +90,13 @@ class SmokeStack:
                 )
             )
             and k not in self.values
-            and k not in {"DATABASE_URL", "CORS_ORIGINS", "FORWARDED_ALLOW_IPS"}
+            and k
+            not in {
+                "DATABASE_URL",
+                "CORS_ORIGINS",
+                "FORWARDED_ALLOW_IPS",
+                "STOREFRONT_URL",
+            }
         }
 
     def redact(self, text):

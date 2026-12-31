@@ -28,7 +28,7 @@ TableHeader,
 TableRow,
 } from "@/components/ui/table";
 import { useOrders } from "@/hooks/use-orders";
-import { getAdminStatus } from "@/lib/order-status";
+import { getAdminStatus, PAYMENT_METHOD_LABELS } from "@/lib/order-status";
 import { Order } from "@/lib/types";
 
 import { ExportCSVButton } from "./components/export-csv-button";
@@ -103,7 +103,7 @@ export default function OrdersPage() {
                       <TableCell>
                         <StatusBadge status={order.status} />
                         <div className="mt-1 text-xs text-muted-foreground whitespace-nowrap">
-                          {order.payment_method === "cod" ? "COD" : "VietQR"} · <span>{getAdminStatus(order.payment_status).label}</span>
+                          {order.payment_method === "cod" ? "COD" : PAYMENT_METHOD_LABELS[order.payment_method]} · <span>{getAdminStatus(order.payment_status).label}</span>
                         </div>
                       </TableCell>
                       <TableCell>

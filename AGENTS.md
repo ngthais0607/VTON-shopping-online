@@ -16,6 +16,6 @@ Shop quần áo: backend FastAPI (`backend/`), frontend Next.js (`frontend/`). C
 - Lỗi nghiệp vụ: ném lớp con của `ApplicationError` có `code`; API trả `{code, message, details}`.
 - Đổi luồng trạng thái trong `backend/app/features/orders/domain.py` thì sửa cả `frontend/app/orders/components/quick-status-modal.tsx`.
 - Tính năng cho admin chỉ xong khi dùng được trên trang admin. Nếu mới có API, ghi rõ trong `README.md`.
-- Tên thương hiệu là TrueLook, không phải LuxeStore. Chỉ giữ tên cũ ở chỗ đọc dữ liệu cũ: `backend/app/features/orders/vietqr_memo.py` và khóa `luxestore_wishlist` trong `frontend/app/store/account/page.tsx`.
+- Tên thương hiệu là TrueLook, không phải LuxeStore. Chỉ giữ tên cũ ở chỗ đọc dữ liệu cũ: khóa `luxestore_wishlist` trong `frontend/app/store/account/page.tsx`.
 
 Yêu cầu trực tiếp của người dùng được ưu tiên hơn các file trên.

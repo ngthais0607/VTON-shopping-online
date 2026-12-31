@@ -16,22 +16,37 @@ from app.core.errors import (
     ResourceNotFoundError,
     TooManyRequestsError,
 )
+from app.core.money import to_vnd_amount
 from app.core.schemas import Page
 from app.features.categories.model import Category
 from app.features.dashboard.service import invalidate_dashboard_cache
 from app.features.orders.constants import OrderPaymentMethod, OrderStatus
 from app.features.orders.domain import (
     CUSTOMER_CANCELLABLE,
+    OrderNotFoundError,
     aggregate_cart_items,
     apply_order_transition,
     available_stock,
-    is_order_paid,
+    awaiting_card_payment,
     payment_deadline_passed,
+    require_transition,
 )
-from app.features.orders.model import Order, OrderCheckoutRequest, OrderItem
-from app.features.orders.presenters import (  # noqa: F401  (re-exported)
+from app.features.orders.model import (
+    Order,
+    OrderCheckoutRequest,
+    OrderItem,
+    Payment,
+)
+from app.features.orders.payments import (
+    MAX_CARD_AMOUNT,
+    MIN_CARD_AMOUNT,
+    OnPaid,
+    close_overdue_pages,
+    open_payment_page,
+    release_payment,
+)
+from app.features.orders.presenters import (
     _build_public_tracking_response,
-    _vietqr_response,
     order_to_response,
 )
 from app.features.orders.schemas import (
@@ -41,32 +56,20 @@ from app.features.orders.schemas import (
     OrderResponse,
     PublicTrackingResponse,
 )
-from app.features.orders.transitions import (  # noqa: F401  (re-exported)
+from app.features.orders.transitions import (
     _lock_variants,
-    _record_paid,
-    _resolve_and_lock_order_inventory,
-)
-from app.features.orders.vietqr_memo import (  # noqa: F401  (re-exported)
-    _ANY_PREFIX_REGEX,
-    _MEMO_TOKEN_REGEX,
-    generate_order_payment_memo,
-    parse_order_ids_from_memo,
-)
-from app.features.orders.webhook import (  # noqa: F401  (re-exported)
-    _is_payment_transaction_uniqueness_error,
-    list_late_payments,
-    process_vietqr_webhook,
+    lock_order,
+    record_paid,
 )
 from app.features.products.model import Product
 from app.features.users.model import User
 from app.integrations.queue import TaskQueue
-from app.integrations.vietqr import to_vnd_amount
+from app.integrations.stripe_checkout import PaymentGateway, PaymentUnavailable
 
 logger = logging.getLogger(__name__)
 
 
-# Unpaid VietQR orders hold reserved stock until they expire, so one shopper may only
-# have a few open at a time.
+# Unpaid orders hold stock until they expire, so one shopper may only have a few.
 MAX_OPEN_PENDING_ORDERS = 5
 # Orders, item subtotals and receipts use NUMERIC(12, 2).
 MAX_CHECKOUT_AMOUNT = Decimal("9999999999.99")
@@ -74,10 +77,6 @@ MAX_CHECKOUT_AMOUNT = Decimal("9999999999.99")
 
 class ProductNotFoundError(ResourceNotFoundError):
     code = "product_not_found"
-
-
-class OrderNotFoundError(ResourceNotFoundError):
-    code = "order_not_found"
 
 
 class InsufficientStockError(ConflictError):
@@ -100,21 +99,6 @@ async def _enqueue_best_effort(queue: TaskQueue, task_name: str, order_id: int) 
             },
             exc_info=True,
         )
-
-
-def demo_auto_pay_delay() -> int | None:
-    """Seconds before a demo order is auto-paid, or None when disabled."""
-    settings = get_settings()
-    if settings.app_env == "production" or settings.demo_auto_pay_seconds <= 0:
-        return None
-    return settings.demo_auto_pay_seconds
-
-
-async def _enqueue_demo_auto_pay(queue: TaskQueue, order_id: int, delay: int) -> None:
-    try:
-        await queue.enqueue("demo_auto_pay_order_task", order_id, defer_seconds=delay)
-    except Exception:
-        logger.exception("Failed to schedule demo auto-pay for order %s", order_id)
 
 
 def _dispatch_email(
@@ -157,21 +141,23 @@ def _claim_checkout(
     return existing
 
 
-def _checkout_response(order: Order, now: datetime) -> CheckoutResponse:
-    response = CheckoutResponse(
+def _checkout_response(
+    db: Session, gateway: PaymentGateway, order: Order, now: datetime
+) -> CheckoutResponse:
+    # First, because the order can change while Stripe answers.
+    checkout_url = None
+    if awaiting_card_payment(order, now):
+        try:
+            checkout_url = open_payment_page(db, gateway, order)
+        except PaymentUnavailable:
+            pass  # the order is placed, and its page lets the shopper pay later
+    return CheckoutResponse(
         message="Checkout created successfully",
         orders=[order_to_response(order)],
         total_amount=order.total_amount,
         payment_method=order.payment_method,
+        checkout_url=checkout_url,
     )
-    if (
-        order.payment_method == OrderPaymentMethod.VIETQR.value
-        and order.status == OrderStatus.PENDING.value
-        and not is_order_paid(order)
-        and not payment_deadline_passed(order, now)
-    ):
-        response.vietqr = _vietqr_response(order)
-    return response
 
 
 def checkout_cart(
@@ -180,6 +166,8 @@ def checkout_cart(
     command: CheckoutCommand,
     queue: TaskQueue,
     background_tasks: BackgroundTasks,
+    *,
+    gateway: PaymentGateway,
     now: datetime | None = None,
     idempotency_key: str | None = None,
 ) -> CheckoutResponse:
@@ -189,7 +177,7 @@ def checkout_cart(
     by_variant_id = _lock_variants(db, set(variant_ids))
     claim = None
     if idempotency_key is not None:
-        # Lock inventory before the buyer, as with ordinary VietQR checkout.
+        # Lock inventory before the buyer, as below.
         # A replay must succeed even when the first order took the last unit.
         db.query(User.id).filter(User.id == user.id).with_for_update().one()
         claim = _claim_checkout(db, user.id, idempotency_key, command)
@@ -203,7 +191,15 @@ def checkout_cart(
             )
             if order is None:
                 raise OrderNotFoundError("Order not found")
-            return _checkout_response(order, now or datetime.now(timezone.utc))
+            return _checkout_response(
+                db, gateway, order, now or datetime.now(timezone.utc)
+            )
+
+    is_card = command.payment_method == OrderPaymentMethod.STRIPE
+    if is_card and not gateway.enabled:
+        raise PaymentUnavailable(
+            "Card payment is not available right now. Please choose cash on delivery."
+        )
 
     for vid in variant_ids:
         variant = by_variant_id.get(vid)
@@ -269,23 +265,26 @@ def checkout_cart(
             "Cart must use one currency", code="mixed_cart_currency"
         )
     currency = currencies.pop()
-    if command.payment_method == OrderPaymentMethod.VIETQR and currency != "VND":
+    if is_card and currency != "VND":
         raise BusinessRuleError(
-            "VietQR requires VND", code="unsupported_payment_currency"
+            "Card payment requires VND", code="unsupported_payment_currency"
         )
 
-    is_vietqr = command.payment_method == OrderPaymentMethod.VIETQR
     total_amount = sum(prices[vid] * qty for vid, qty in variant_quantities.items())
     if total_amount > MAX_CHECKOUT_AMOUNT:
         raise BusinessRuleError(
             "Order total exceeds the supported amount", code="order_total_too_large"
         )
-    if is_vietqr and not 1 <= to_vnd_amount(total_amount) <= MAX_CHECKOUT_AMOUNT:
-        # The rounded QR amount must be accepted by the webhook too.
+    if (
+        is_card
+        and not MIN_CARD_AMOUNT <= to_vnd_amount(total_amount) <= MAX_CARD_AMOUNT
+    ):
         raise BusinessRuleError(
-            "Order total cannot be paid with VietQR", code="invalid_vietqr_amount"
+            "Cards can pay for orders from 15.000 ₫ to 999.999.999 ₫. "
+            "Please choose cash on delivery.",
+            code="card_amount_unsupported",
         )
-    if is_vietqr and claim is None:
+    if is_card and claim is None:
         # Serialize competing carts for the same buyer, even for disjoint items.
         db.query(User.id).filter(User.id == user.id).with_for_update().one()
 
@@ -302,14 +301,14 @@ def checkout_cart(
         quantity=None,
         total_amount=total_amount,
         currency=currency,
-        status=OrderStatus.PENDING.value if is_vietqr else OrderStatus.CONFIRMED.value,
+        status=OrderStatus.PENDING.value if is_card else OrderStatus.CONFIRMED.value,
         customer_name=command.customer_name,
         customer_phone=command.customer_phone,
         shipping_address=command.shipping_address,
         notes=command.notes,
         payment_method=command.payment_method.value,
         expires_at=checkout_time + timedelta(minutes=settings.order_expire_minutes)
-        if is_vietqr
+        if is_card
         else None,
     )
     db.add(order)
@@ -317,7 +316,7 @@ def checkout_cart(
     if claim is not None:
         claim.order_id = order.id
 
-    if is_vietqr:
+    if is_card:
         # A locking read sees the last commit even under REPEATABLE READ.
         # Insert our uncommitted row first so independent first-time buyers
         # never both lock an empty index gap before attempting their inserts.
@@ -367,14 +366,7 @@ def checkout_cart(
         background_tasks=background_tasks,
     )
 
-    if is_vietqr and (delay := demo_auto_pay_delay()) is not None:
-        background_tasks.add_task(_enqueue_demo_auto_pay, queue, order.id, delay)
-
-    return _checkout_response(order, checkout_time)
-
-
-# Alias for centralized interface
-create_checkout = checkout_cart
+    return _checkout_response(db, gateway, order, checkout_time)
 
 
 def reorder_order(
@@ -383,8 +375,11 @@ def reorder_order(
     user: User,
     queue: TaskQueue,
     background_tasks: BackgroundTasks,
+    *,
+    gateway: PaymentGateway,
+    idempotency_key: str | None = None,
 ) -> CheckoutResponse:
-    """Place a brand-new VietQR order from an expired or cancelled one.
+    """Place a brand-new card order from an expired or cancelled one.
 
     Goes through checkout_cart, so price, stock and locking are re-checked.
     """
@@ -412,7 +407,7 @@ def reorder_order(
             customer_phone=order.customer_phone,
             shipping_address=order.shipping_address,
             notes=order.notes,
-            payment_method=OrderPaymentMethod.VIETQR,
+            payment_method=OrderPaymentMethod.STRIPE,
         )
     except ValidationError as exc:
         # Historical orders may contain quantities or contact details no longer valid.
@@ -426,7 +421,15 @@ def reorder_order(
         raise BusinessRuleError(
             "This order cannot be reordered", code="order_not_reorderable"
         )
-    return checkout_cart(db, owner, command, queue, background_tasks=background_tasks)
+    return checkout_cart(
+        db,
+        owner,
+        command,
+        queue,
+        background_tasks=background_tasks,
+        gateway=gateway,
+        idempotency_key=idempotency_key,
+    )
 
 
 def list_orders(db: Session, limit: int, offset: int) -> Page[OrderResponse]:
@@ -460,41 +463,39 @@ def change_order_status(
     new_status: OrderStatus,
     queue: TaskQueue,
     background_tasks: BackgroundTasks,
+    *,
+    gateway: PaymentGateway,
     allowed_from: set[OrderStatus] | None = None,
 ) -> OrderResponse:
-    order_exists = db.query(Order.id).filter(Order.id == order_id).scalar()
-    if order_exists is None:
-        raise OrderNotFoundError("Order not found")
-
-    # 1. Lock inventory FIRST
-    locked_variants = _resolve_and_lock_order_inventory(db, [order_id])
-
-    # 2. Lock order row NEXT
-    order = (
-        db.query(Order)
-        .filter(Order.id == order_id)
-        .populate_existing()
-        .with_for_update()
-        .first()
-    )
+    """``allowed_from`` limits what a shopper may cancel. An admin has no such limit."""
+    order = db.get(Order, order_id)
     if order is None:
         raise OrderNotFoundError("Order not found")
+    if order.payment_method == OrderPaymentMethod.STRIPE.value:
+        # A change the shop refuses must not reach the money, so look before asking Stripe.
+        _require_status(order, allowed_from)
+        require_transition(order, new_status)
+        if new_status in (OrderStatus.PAID, OrderStatus.EXPIRED):
+            raise BusinessRuleError(
+                "A card order becomes paid or expired by itself, as Stripe reports it.",
+                code="card_status_managed_by_stripe",
+            )
+        if new_status == OrderStatus.CANCELLED:
+            release_payment(db, gateway, order, may_refund=allowed_from is None)
 
-    if allowed_from is not None and OrderStatus(order.status) not in allowed_from:
-        raise BusinessRuleError(
-            "Order cannot be cancelled by customers in its current state",
-            code="order_not_cancellable",
-        )
-
-    for item in order.items:
-        if item.variant_id:
-            item.variant = locked_variants.get(item.variant_id)
-
+    order = lock_order(db, order_id)
+    if order is None:
+        raise OrderNotFoundError("Order not found")
+    _require_status(order, allowed_from)
     if new_status == OrderStatus.PAID:
-        provider = (
-            "cod" if order.payment_method == OrderPaymentMethod.COD.value else "manual"
+        receipt = Payment(
+            provider="cod"
+            if order.payment_method == OrderPaymentMethod.COD.value
+            else "manual",
+            amount=order.total_amount,
+            currency=order.currency,
         )
-        _record_paid(db, order, provider, None, datetime.now(timezone.utc))
+        record_paid(db, order, receipt, datetime.now(timezone.utc))
     else:
         apply_order_transition(order, new_status)
     db.commit()
@@ -510,34 +511,14 @@ def change_order_status(
     return order_to_response(order)
 
 
-def mark_paid(
-    db: Session,
-    order_id: int,
-    queue: TaskQueue,
-    background_tasks: BackgroundTasks,
-) -> OrderResponse:
-    return change_order_status(
-        db, order_id, OrderStatus.PAID, queue, background_tasks=background_tasks
-    )
-
-
-def cancel_order(
-    db: Session,
-    order_id: int,
-    queue: TaskQueue,
-    background_tasks: BackgroundTasks,
-) -> OrderResponse:
-    return change_order_status(
-        db, order_id, OrderStatus.CANCELLED, queue, background_tasks=background_tasks
-    )
-
-
 def cancel_customer_order(
     db: Session,
     order_id: int,
     user: User,
     queue: TaskQueue,
     background_tasks: BackgroundTasks,
+    *,
+    gateway: PaymentGateway,
 ) -> OrderResponse:
     order = db.get(Order, order_id)
     if order is None:
@@ -554,31 +535,18 @@ def cancel_customer_order(
         order_id,
         OrderStatus.CANCELLED,
         queue,
-        background_tasks=background_tasks,
+        background_tasks,
+        gateway=gateway,
         allowed_from=allowed_from,
     )
 
 
-def expire_order(
-    db: Session,
-    order_id: int,
-    queue: TaskQueue,
-    background_tasks: BackgroundTasks,
-) -> OrderResponse:
-    return change_order_status(
-        db, order_id, OrderStatus.EXPIRED, queue, background_tasks=background_tasks
-    )
-
-
-def confirm_cod(
-    db: Session,
-    order_id: int,
-    queue: TaskQueue,
-    background_tasks: BackgroundTasks,
-) -> OrderResponse:
-    return change_order_status(
-        db, order_id, OrderStatus.CONFIRMED, queue, background_tasks=background_tasks
-    )
+def _require_status(order: Order, allowed_from: set[OrderStatus] | None) -> None:
+    if allowed_from is not None and OrderStatus(order.status) not in allowed_from:
+        raise BusinessRuleError(
+            "Order cannot be cancelled by customers in its current state",
+            code="order_not_cancellable",
+        )
 
 
 def list_user_orders(
@@ -615,45 +583,30 @@ def track_order_by_public_code(db: Session, public_code: str) -> PublicTrackingR
 
 
 def _expire_overdue_order(db: Session, order_id: int, now: datetime) -> bool:
-    # Inventory first, then the order row, like every other status change.
-    locked_variants = _resolve_and_lock_order_inventory(db, [order_id])
-    supports_skip_locked = bool(
-        db.bind and db.bind.dialect.name in ("mysql", "mariadb")
-    )
-    order = (
-        db.query(Order)
-        .filter(Order.id == order_id)
-        .populate_existing()
-        .with_for_update(skip_locked=supports_skip_locked)
-        .first()
-    )
+    order = lock_order(db, order_id, skip_locked=True)
     # It may have been paid, cancelled or extended since the job listed it.
     if (
         order is None
         or order.status != OrderStatus.PENDING.value
-        or order.payment_method != OrderPaymentMethod.VIETQR.value
         or not payment_deadline_passed(order, now)
     ):
         return False
-
-    for item in order.items:
-        if item.variant_id:
-            item.variant = locked_variants.get(item.variant_id)
 
     apply_order_transition(order, OrderStatus.EXPIRED, now)
     return True
 
 
-def expire_pending_orders(db: Session, now: datetime | None = None) -> int:
-    current_time = now or datetime.now(timezone.utc)
-    if current_time.tzinfo is None:
-        current_time = current_time.replace(tzinfo=timezone.utc)
+def expire_pending_orders(db: Session, gateway: PaymentGateway, on_paid: OnPaid) -> int:
+    """Release the stock of orders nobody paid for in time. Returns how many expired."""
+    now = datetime.now(timezone.utc)
+    close_overdue_pages(db, gateway, on_paid, now)
     overdue = (
         db.query(Order.id)
         .filter(
             Order.status == OrderStatus.PENDING.value,
-            Order.payment_method == OrderPaymentMethod.VIETQR.value,
-            Order.expires_at <= current_time,
+            Order.expires_at <= now,
+            # Stripe could not say yet whether these were paid.
+            ~Order.payments.any(Payment.status == "pending"),
         )
         .order_by(Order.id)
         .all()
@@ -664,7 +617,7 @@ def expire_pending_orders(db: Session, now: datetime | None = None) -> int:
         # One transaction per order: an order with inconsistent data must not keep the
         # others from releasing their stock.
         try:
-            expired = _expire_overdue_order(db, order_id, current_time)
+            expired = _expire_overdue_order(db, order_id, now)
             db.commit()  # also releases the locks of an order that was skipped
         except Exception:
             db.rollback()

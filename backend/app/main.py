@@ -28,6 +28,7 @@ from app.features.users.router import router as user_router
 from app.features.vton.router import router as vton_router
 from app.integrations.queue import ArqTaskQueue, create_task_queue
 from app.integrations.storage import MinioProductStorage
+from app.integrations.stripe_checkout import StripeGateway
 
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{8,64}$")
 
@@ -70,6 +71,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.settings = application_settings
     application.state.product_storage = MinioProductStorage(application_settings)
     application.state.task_queue = create_task_queue(application_settings.redis_url)
+    application.state.payment_gateway = StripeGateway(application_settings)
     application.state.limiter = limiter
     application.add_exception_handler(
         RateLimitExceeded,

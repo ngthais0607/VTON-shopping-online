@@ -1,7 +1,9 @@
 $kind: http-request
 url: "{{baseUrl}}/api/v1/orders/checkout-cart"
 method: POST
-description: "Sign in and choose a purchasable variant. Set expected_unit_price and expected_currency to the quote returned by variant lookup. For retry protection, set an Idempotency-Key header of up to 64 characters before the first submission. Reuse it with the same body on a lost response and choose a new key for a new order. Review HTTP 409 errors before resubmitting."
+description: "Sign in and choose a purchasable variant. Set expected_unit_price and expected_currency to the quote returned by variant lookup. Sending it again with the same idempotency_key and the same body returns the first order and the same payment page; the same key with another body returns HTTP 409. Change idempotency_key (up to 64 characters) for each new order. For payment_method stripe, open checkout_url in a browser to pay; use cod for cash on delivery."
+headers:
+  Idempotency-Key: "{{idempotency_key}}"
 body:
   type: json
   content: |-
@@ -18,6 +20,6 @@ body:
       "customer_phone": "0900000000",
       "shipping_address": "123 Test Street, District 1",
       "notes": "Demo order",
-      "payment_method": "vietqr"
+      "payment_method": "stripe"
     }
 order: 2000

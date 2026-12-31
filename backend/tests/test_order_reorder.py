@@ -24,7 +24,7 @@ def _expired_order(client, db_session, stock=5, quantity=2):
         db_session, name="Again", price=25000, currency="VND", stock_quantity=stock
     )
     persist(db_session, product)
-    data = _checkout(client, product, quantity=quantity, payment_method="vietqr").json()
+    data = _checkout(client, product, quantity=quantity).json()
     order = db_session.get(Order, data["orders"][0]["id"])
     order.status = "expired"
     order.expires_at = None
@@ -39,7 +39,9 @@ def _reorder(client, order):
     return client.post(f"/api/v1/orders/track/{order.public_code}/reorder")
 
 
-def test_reorder_creates_fresh_pending_vietqr_order(client, db_session, mock_user_auth):
+def test_reorder_creates_a_fresh_unpaid_card_order(
+    client, db_session, fake_stripe, mock_user_auth
+):
     order, product = _expired_order(client, db_session)
 
     response = _reorder(client, order)
@@ -50,7 +52,8 @@ def test_reorder_creates_fresh_pending_vietqr_order(client, db_session, mock_use
     assert new["id"] != order.id
     assert new["public_code"] != order.public_code
     assert new["status"] == "pending"
-    assert body["vietqr"]["amount"] == 50000
+    page = fake_stripe.session_of(db_session.get(Order, new["id"]))
+    assert (body["checkout_url"], page.amount) == (page.url, 50_000)
     db_session.refresh(product.variants[0])
     assert product.variants[0].reserved_quantity == 2
 

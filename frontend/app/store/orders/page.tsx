@@ -9,7 +9,8 @@ import { apiPost } from "@/lib/api";
 import { useSession } from "@/hooks/use-session";
 import { useUserOrders } from "@/hooks/use-orders";
 import { PaginationControls } from "@/components/pagination-controls";
-import { getOrderStatusPresentation } from "@/lib/order-status";
+import { getOrderStatusPresentation, PAYMENT_METHOD_LABELS } from "@/lib/order-status";
+import { Order } from "@/lib/types";
 import { Header } from "../components/Header";
 import { Footer } from "../components/Footer";
 import { ShoppingBag, ArrowLeft, Clock, CheckCircle2, XCircle, AlertCircle, RefreshCw, CreditCard, Truck } from "lucide-react";
@@ -32,14 +33,19 @@ function OrderHistory({ userId }: { userId: number }) {
         void mutate();
     };
 
-    const handleCancelOrder = async (orderId: number) => {
+    const handleCancelOrder = async (order: Order) => {
         if (!window.confirm("Are you sure you want to cancel this order?")) return;
-        setCancellingId(orderId);
+        setCancellingId(order.id);
         try {
-            await apiPost(`/orders/${orderId}/cancel`, {});
+            await apiPost(`/orders/${order.id}/cancel`, {});
             await mutate();
-        } catch (err) {
-            alert(err instanceof Error ? err.message : "Failed to cancel order");
+        } catch (err: any) {
+            if (err.code === "order_already_paid") {
+                // Stripe has the money, but nobody has told the shop yet. Asking for the payment does.
+                await apiPost(`/orders/track/${order.public_code}/payment`, {}).catch(() => undefined);
+                await mutate();
+            }
+            alert(err.message || "Failed to cancel order");
         } finally {
             setCancellingId(null);
         }
@@ -110,7 +116,7 @@ function OrderHistory({ userId }: { userId: number }) {
                                 <div className="min-w-0">
                                     <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-[11px]"><span className="break-all font-mono text-[#1C1C1C]">#{order.public_code || order.id}</span><span className="text-[#6B6761]">{displayDate(order.created_at, "dd/MM/yyyy HH:mm")}</span></div>
                                     <h2 className="text-xl font-medium leading-7 tracking-tight" style={{ fontFamily: "var(--font-display)" }}>{order.product_name || (order.items?.length ? order.items[0].product_name + (order.items.length > 1 ? " (+" + (order.items.length - 1) + " items)" : "") : "Order #" + order.id)}</h2>
-                                    <div className="mt-3 flex flex-wrap gap-x-5 gap-y-2 text-xs leading-5 text-[#6B6761]"><span>Quantity: <strong className="font-medium text-[#1C1C1C]">{order.quantity ?? order.items?.reduce((sum, item) => sum + item.quantity, 0) ?? 1}</strong></span>{order.items && order.items.length > 1 ? <span>{order.items.length} items</span> : order.unit_price != null ? <span>Unit price: <strong className="font-medium text-[#1C1C1C]">{formatCurrency(order.unit_price, order.currency)}</strong></span> : null}<span>{order.payment_method === "cod" ? "Cash on delivery" : "VietQR payment"}</span></div>
+                                    <div className="mt-3 flex flex-wrap gap-x-5 gap-y-2 text-xs leading-5 text-[#6B6761]"><span>Quantity: <strong className="font-medium text-[#1C1C1C]">{order.quantity ?? order.items?.reduce((sum, item) => sum + item.quantity, 0) ?? 1}</strong></span>{order.items && order.items.length > 1 ? <span>{order.items.length} items</span> : order.unit_price != null ? <span>Unit price: <strong className="font-medium text-[#1C1C1C]">{formatCurrency(order.unit_price, order.currency)}</strong></span> : null}<span>{PAYMENT_METHOD_LABELS[order.payment_method]}</span></div>
                                 </div>
                                 <div className="flex flex-wrap items-center justify-between gap-4 border-t border-[#E8E3DB] pt-5 lg:flex-col lg:items-end lg:border-t-0 lg:pt-0">
                                     <div><p className="mb-1 text-[10px] uppercase tracking-[0.16em] text-[#6B6761]">Total</p><p className="text-2xl font-semibold tracking-tight">{formatCurrency(order.total ?? order.total_amount, order.currency)}</p></div>
@@ -118,7 +124,7 @@ function OrderHistory({ userId }: { userId: number }) {
                                 </div>
                                 <div className="flex flex-wrap gap-3 border-t border-[#E8E3DB] pt-5 lg:min-w-40 lg:flex-col lg:border-l lg:border-t-0 lg:pl-7 lg:pt-0">
                                     <button onClick={() => order.public_code && router.push("/store/orders/" + encodeURIComponent(order.public_code))} disabled={!order.public_code} className="flex min-h-11 flex-1 items-center justify-center gap-2 bg-[#1C1C1C] px-5 py-3 text-xs font-medium text-white hover:bg-[#1C1C1C] disabled:opacity-50 lg:flex-auto"><CreditCard className="h-3.5 w-3.5" />{order.status === "pending" ? "Pay & Track" : "Track Order"}</button>
-                                    {((order.payment_method === "vietqr" && order.status === "pending") || (order.payment_method === "cod" && order.status === "confirmed")) && <button onClick={() => handleCancelOrder(order.id)} disabled={cancellingId === order.id} className="flex min-h-11 flex-1 items-center justify-center gap-2 border border-rose-200 px-4 py-3 text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-50 lg:flex-auto"><XCircle className="h-3.5 w-3.5" />{cancellingId === order.id ? "Cancelling..." : "Cancel Order"}</button>}
+                                    {order.status === (order.payment_method === "cod" ? "confirmed" : "pending") && <button onClick={() => handleCancelOrder(order)} disabled={cancellingId === order.id} className="flex min-h-11 flex-1 items-center justify-center gap-2 border border-rose-200 px-4 py-3 text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-50 lg:flex-auto"><XCircle className="h-3.5 w-3.5" />{cancellingId === order.id ? "Cancelling..." : "Cancel Order"}</button>}
                                 </div>
                             </article>
                         ))}</div>

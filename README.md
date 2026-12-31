@@ -1,8 +1,8 @@
 # TrueLook (AI-VTON) — E-Commerce Platform & Admin Dashboard
 
-A full-stack clothing shop with a customer storefront, an admin dashboard, a versioned FastAPI API, variant-based inventory, COD and VietQR checkout, MinIO product images, and ARQ background jobs.
+A full-stack clothing shop with a customer storefront, an admin dashboard, a versioned FastAPI API, variant-based inventory, COD and card checkout through Stripe, MinIO product images, and ARQ background jobs.
 
-The current release focuses on a working commerce foundation. Virtual try-on comes in two forms: [2D try-on](docs/VTON_2D.md) on the shopper's photo (FASHN VTON v1.5) and a [3D fit preview](docs/VTON_3D.md) built from body measurements. VietQR supports QR generation and an application-specific payment webhook; automatic bank/provider integration is a separate step.
+The current release focuses on a working commerce foundation. Virtual try-on comes in two forms: [2D try-on](docs/VTON_2D.md) on the shopper's photo (FASHN VTON v1.5) and a [3D fit preview](docs/VTON_3D.md) built from body measurements. Card payments run on Stripe's hosted payment page in a Stripe sandbox, so no real money is taken.
 
 ## 📑 Table of Contents
 
@@ -26,7 +26,7 @@ The current release focuses on a working commerce foundation. Virtual try-on com
 
 ![TrueLook architecture: Next.js storefront and admin, FastAPI, MariaDB, Redis, MinIO, two ARQ workers, the FASHN try-on app, and optional SMTP delivery](docs/assets/architecture.svg)
 
-HTTP routers validate requests, enforce authorization, and delegate to feature services. Services own SQLAlchemy queries and explicit transactions. Order policy lives in a database-independent domain module. Storage, queue, email, and VietQR are integration boundaries; worker jobs call the relevant services.
+HTTP routers validate requests, enforce authorization, and delegate to feature services. Services own SQLAlchemy queries and explicit transactions. Order policy lives in a database-independent domain module. Storage, queue, email, and Stripe are integration boundaries; worker jobs call the relevant services.
 
 The backend uses synchronous SQLAlchemy/PyMySQL and MinIO clients. It is not a fully asynchronous I/O stack. Email enqueue after a committed write is best effort; an enqueue failure does not roll back the order. SQL and object storage are not one atomic transaction: failed image metadata writes trigger best-effort object cleanup.
 
@@ -41,6 +41,7 @@ The backend uses synchronous SQLAlchemy/PyMySQL and MinIO clients. It is not a f
 | Client data | Axios and SWR |
 | Authentication | JWT access tokens, HttpOnly refresh cookies, persistent device sessions |
 | Jobs and cache | Redis 7 and ARQ; one worker for email and order expiration, another for 2D try-on |
+| Payments | Stripe Checkout in a sandbox; cash on delivery |
 | Images | MinIO object storage, Pillow validation, Next.js image optimization |
 | Email | aiosmtplib and Jinja2; SMTP or console mode |
 | Virtual try-on | FASHN VTON v1.5 through its Gradio app (2D); Three.js with React Three Fiber in the browser (3D) |
@@ -59,9 +60,10 @@ MinIO is built from the official `RELEASE.2024-01-18T22-51-28Z` source, pinned t
 - View product galleries, descriptions, size charts, variant prices, and customer reviews.
 - Choose a color/size before adding a variant to the browser-backed cart. **"Choose options" on a product card opens the product detail page for variant selection.**
 - Signed-in shoppers can see a garment on their own photo (2D). Anyone can preview its fit on a 3D mannequin built from four body measurements.
-- Check out multiple items as one order using COD or VietQR; server-side pricing and stock checks remain authoritative.
+- Check out multiple items as one order, with cash on delivery or a card on Stripe's payment page; server-side pricing and stock checks remain authoritative.
+- Leave the payment page and pay later from the order, until its payment deadline.
 - View order history, order details, and public tracking with masked personal information.
-- Cancel eligible orders: pending VietQR or confirmed COD before shipment, subject to server policy.
+- Cancel eligible orders: a card order awaiting payment or confirmed COD before shipment, subject to server policy.
 - Register with an email (the server creates the username), sign in with either one, edit a profile, change a password, and sign out.
 
 ### Admin dashboard
@@ -71,13 +73,14 @@ MinIO is built from the official `RELEASE.2024-01-18T22-51-28Z` source, pinned t
 - Maintain size/color/SKU variants and optional price overrides. Adjust stock by the units added or removed, or by a shelf count; every adjustment needs a reason for the audit.
 - See each order's recipient, phone, address, and note, and export the current page of orders to CSV.
 - View dashboard metrics, recent orders, and low-stock summaries.
-- Update fulfillment/payment states and review exceptional payments for reconciliation.
+- Update fulfillment/payment states. Cancelling a paid card order refunds it in full through Stripe.
 
 ### Commerce integrity
 
 - Inventory belongs to variants; checkout uses `variant_id` and preserves order-item snapshots.
 - Database constraints and row locking protect inventory and order transitions.
-- VietQR webhook handling checks its secret and payment details, avoids duplicate transaction recording, and records exceptional payments for review.
+- A card payment is recorded once, whoever brings the news first: Stripe's signed webhook, the shopper coming back, or the expiry worker. Each of them asks Stripe for the real state before anything is written.
+- Money that settles no order (too late, or a wrong amount) is kept for review. The admin pages do not list it yet; use `GET /api/v1/orders/late-payments`.
 - API image upload accepts static PNG/JPEG/WebP up to **5 MiB**, **8192 pixels per side**, and **16,000,000 total pixels**. Extension, MIME type, header, file structure, and decoded pixels are checked before storage. Corrupt, truncated, animated, or oversized images are rejected.
 - The API refuses any request body over **6 MB** with HTTP 413 and code `request_too_large`.
 
@@ -90,7 +93,7 @@ backend/
   app/
     core/                 settings, database, auth, errors, rate limiting, cache
     features/             users, categories, products, orders, dashboard, vton, health
-    integrations/         MinIO, Redis queue, SMTP, VietQR, FASHN try-on
+    integrations/         MinIO, Redis queue, SMTP, Stripe, FASHN try-on
     jobs/                 email, order, and try-on tasks
     templates/emails/     HTML notification templates
     main.py               app factory, middleware, routes, startup
@@ -156,9 +159,9 @@ Compose runs migrations before starting the API and worker. Confirm the schema v
 docker compose exec api alembic current
 ```
 
-The current head is `a5b6c7d8e9f0`. See the [migration guide](docs/MIGRATION_NOTES.md) for revision history and rollback limits. Stop old try-on workers before upgrading. Deploy the new API, frontend and workers together. Existing queued jobs without an approved destination must be submitted again.
+The current head is `b6c7d8e9f0a1`. See the [migration guide](docs/MIGRATION_NOTES.md) for revision history and rollback limits. Stop old try-on workers before upgrading. Deploy the new API, frontend and workers together. Existing queued jobs without an approved destination must be submitted again.
 
-Clients can send an `Idempotency-Key` header of up to 64 characters with `POST /api/v1/orders/checkout-cart`. Retry a lost response with the same key and body to retrieve the original order without reserving inventory again. Use a new key for each new purchase. Reusing the same key with a different request for that buyer returns HTTP 409.
+Clients can send an `Idempotency-Key` header of up to 64 characters with `POST /api/v1/orders/checkout-cart` and `POST /api/v1/orders/track/{public_code}/reorder`. Retry a lost response with the same key and body to retrieve the original order, and the same payment page, without reserving inventory again. Use a new key for each new purchase. Reusing the same key with a different request for that buyer returns HTTP 409.
 
 To run a second stack on the same machine, give it its own project name (`docker compose -p <name> ...`) and its own host ports.
 
@@ -224,10 +227,10 @@ Environment variables override `.env`. The frontend has its own `.env.local` for
 | `CORS_ORIGINS` | Comma-separated allowed frontend origins |
 | `REFRESH_COOKIE_SECURE`, `REFRESH_COOKIE_SAMESITE` | Refresh-cookie policy; use secure=false only for local plain HTTP |
 | `FORWARDED_ALLOW_IPS` | Trusted reverse-proxy addresses |
-| `VIETQR_BANK_ID`, `VIETQR_BANK_NAME`, `VIETQR_ACCOUNT_NO`, `VIETQR_ACCOUNT_NAME` | QR receiving-bank configuration |
-| `VIETQR_WEBHOOK_SECRET` | Expected `X-Webhook-Secret`; an empty secret does not authorize callbacks |
-| `ORDER_EXPIRE_MINUTES` | Pending VietQR lifetime; default 30 minutes, shared by API and worker |
-| `DEMO_AUTO_PAY_SECONDS` | Demos only: seconds until an unpaid VietQR order turns paid without any money; default 0 (off). The API and the worker both need it. Ignored when `APP_ENV=production` |
+| `STRIPE_SECRET_KEY` | Stripe sandbox key (`sk_test_...`) for card payments; the API and `arq_worker` both need it. Empty: the shop sells with COD only. A live key is refused unless `APP_ENV=production` |
+| `STRIPE_WEBHOOK_SECRET` | Checks that webhook calls come from Stripe (`whsec_...`). Empty: every call is refused, and the order page and the worker ask Stripe instead |
+| `STOREFRONT_URL` | Where Stripe sends the shopper back to; Compose defaults to `http://localhost:` plus `FRONTEND_PORT` |
+| `ORDER_EXPIRE_MINUTES` | How long an unpaid card order keeps its stock; default 30 minutes, at most 1380, shared by API and worker |
 | `APP_ENV` | `development`, `test`, `staging`, or `production`, in upper or lower case. The API and workers do not start with any other value |
 | `SEED_ADMIN_PASSWORD` | Password of the seeded admin. `SEED_CUSTOMER_PASSWORD` has no effect yet; see [Default Seed Accounts](#default-seed-accounts) |
 | `EMAILS_ENABLED`, `EMAILS_CONSOLE_LOG` | Email disabled, console-only, or SMTP mode |
@@ -280,14 +283,17 @@ Paged collections use `{ "items": [], "total": 0, "limit": 20, "offset": 0 }`; i
 
 ### Checkout and payment behavior
 
-- `POST /api/v1/orders/checkout-cart` requires authentication and a `variant_id` on each line. The limit is 50 lines and 99 units per variant across all lines. The storefront sends `expected_unit_price` and `expected_currency` from variant lookup. A mismatch returns HTTP 409 with `cart_price_changed` before stock is reserved. Legacy clients can omit the expected values. Each cart uses one currency and VietQR requires VND.
+- `POST /api/v1/orders/checkout-cart` requires authentication and a `variant_id` on each line. The limit is 50 lines and 99 units per variant across all lines. The storefront sends `expected_unit_price` and `expected_currency` from variant lookup. A mismatch returns HTTP 409 with `cart_price_changed` before stock is reserved. Legacy clients can omit the expected values. Each cart uses one currency. Paying by card requires VND and a total from 15,000 to 999,999,999 ₫.
 - COD starts as `confirmed`. After `confirmed → shipped → delivered`, recording receipt sets `payment_status=paid` and keeps `status=delivered`. A receipt while in transit keeps `status=shipped`.
-- VietQR starts as `pending`. A buyer may have up to five unpaid pending orders. A sixth VietQR checkout returns HTTP 429 without reserving stock. The limit also applies to concurrent requests.
-- VietQR instructions and manual payment confirmation close at `expires_at`. A webhook may still confirm a pending reservation when the bank reports a transfer before that deadline. Without `transacted_at`, the server uses the receipt time. A `transacted_at` without an offset is read as `VIETQR_WEBHOOK_UTC_OFFSET_MINUTES` (default 420, Vietnam time). A value before the order was created or after receipt falls back to the receipt time. Transfers for expired or cancelled orders go to reconciliation.
-- `POST /api/v1/orders/vietqr-webhook` implements this application's callback contract. **SePay/Casso adapters and automatic bank connectivity are not implemented.** Bank settings and a secret alone do not enable bank notifications.
-- Public order tracking uses `GET /api/v1/orders/track/{public_code}` and masks personal data. Closing a QR modal does not confirm payment.
+- A card order starts as `pending`. The answer carries `checkout_url`, the Stripe page to send the shopper to. It is `null` if Stripe did not answer; the order exists all the same, and its page offers "Pay now".
+- A buyer may have up to five unpaid pending orders. A sixth card checkout returns HTTP 429 without reserving stock. The limit also applies to concurrent requests.
+- `POST /api/v1/orders/track/{public_code}/payment` (the buyer or an admin) asks Stripe for the current state, records a payment it finds, and returns `checkout_url` while the order can still be paid.
+- `POST /api/v1/orders/stripe-webhook` takes Stripe's signed `checkout.session.completed` events. The shop asks Stripe for the payment page before it records anything, so repeated or late events change nothing.
+- Once an order passes `expires_at`, the worker closes its payment page and only then releases the stock. A payment made at the last moment is recorded instead. While Stripe cannot be reached the order waits, for two hours at most.
+- Cancelling an unpaid card order closes its payment page first. Only an admin can cancel a paid one, which refunds it. If Stripe refuses the refund, the order stays as it is. Refunds made in the Stripe Dashboard are not read back.
+- Public order tracking uses `GET /api/v1/orders/track/{public_code}` and masks personal data.
 
-Use the fake example receiving account `0000000000` for demos; do not transfer real money to demo QR codes. To show a VietQR order being paid by itself, set `DEMO_AUTO_PAY_SECONDS=20`. See [demo payment instructions](docs/DEMO_PAYMENTS.md) and [payment setup](docs/PAYMENT_SETUP.md).
+See the [payment setup](docs/PAYMENT_SETUP.md) for the keys to provide and common errors, and the [payment demo](docs/DEMO_PAYMENTS.md) for test cards and what to show. Both are in Vietnamese.
 
 <a id="frontend--session-behavior"></a>
 ## 🔐 Frontend & Session Behavior
@@ -363,7 +369,7 @@ docker compose exec vton_worker arq --check app.vton_worker.WorkerSettings
 - Authentication failures: check hostname consistency, `CORS_ORIGINS`, and the HTTP/HTTPS refresh-cookie settings.
 - Missing images: check MinIO, bucket/public URLs, the internal image rewrite, and build-time frontend settings.
 - Failed requests: search the API log for the id in the response's `X-Request-ID` header. The app's own log lines carry it, along with the time, level, and module.
-- Stalled expiration or notifications: check the ARQ worker, Redis authentication, and email mode. Successful enqueue does not prove SMTP delivery.
+- Stalled expiration or notifications: check the ARQ worker, Redis authentication, and email mode. Card orders also need `STRIPE_SECRET_KEY` in the worker. Successful enqueue does not prove SMTP delivery.
 - Health reports database/Redis status; `storage=configured` is not a live MinIO availability check. Verify the worker and storage separately.
 - `docker compose down` retains volumes. Adding `--volumes` deletes that project's database and image data.
 
@@ -372,7 +378,7 @@ See [backup and restore](docs/DEMO_BACKUP.md). SQL dumps do not include MinIO ob
 <a id="current-limits--new-modules"></a>
 ## 🧩 Current Limits & New Modules
 
-Contact does not submit messages, wishlist is browser-only, and blog/careers/press pages are informational. Dynamic shipping rates, carrier integrations, coupons, automatic refunds are not implemented. Load/p95 latency, GPU inference, and real SMTP delivery have not been benchmarked or certified.
+Contact does not submit messages, wishlist is browser-only, and blog/careers/press pages are informational. Dynamic shipping rates, carrier integrations, coupons, and partial refunds are not implemented. Card payments work in a Stripe sandbox only. Load/p95 latency, GPU inference, and real SMTP delivery have not been benchmarked or certified.
 
 A new module should start as a feature slice with its own router, schemas, service, models, and Alembic revisions. Preserve `variant_id` contracts, order-item snapshots, and inventory invariants. Long-running work needs its own durable task states, retries/idempotency, recovery behavior, and worker/queue boundaries rather than sharing order-expiration work. User photos require private storage, ownership checks, and a retention/deletion policy; the public product-image path is not suitable.
 

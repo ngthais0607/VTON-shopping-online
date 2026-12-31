@@ -1,0 +1,15 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/orders/stripe-webhook"
+method: POST
+description: "Called by Stripe only. This request has no valid signature, so it shows the refusal: HTTP 400, or 503 while STRIPE_WEBHOOK_SECRET is empty. Real events come from the Stripe CLI: stripe listen --events checkout.session.completed --forward-to localhost:8000/api/v1/orders/stripe-webhook"
+headers:
+  Stripe-Signature: "t=0,v1=not-signed-by-stripe"
+body:
+  type: json
+  content: |-
+    {
+      "type": "checkout.session.completed"
+    }
+auth:
+  type: noauth
+order: 1000

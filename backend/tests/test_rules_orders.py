@@ -103,20 +103,6 @@ def test_dashboard_limits_are_422(client, mock_admin_auth, path, params):
     assert_rejected(client.get(f"/api/v1/dashboard{path}", params=params), 422)
 
 
-def test_webhook_rejects_missing_wrong_secret_and_bad_amount(client):
-    body = {"transaction_id": "t", "amount": 1, "content": "x"}
-    assert client.post(f"{ORDERS}/vietqr-webhook", json=body).status_code in (401, 422)
-    assert_rejected(
-        client.post(
-            f"{ORDERS}/vietqr-webhook", headers={"X-Webhook-Secret": "bad"}, json=body
-        ),
-        401,
-    )
-    assert_rejected(
-        client.post(f"{ORDERS}/vietqr-webhook", json={**body, "amount": -5}), 422
-    )
-
-
 def test_checkout_flood_is_throttled(client, mock_user_auth):
     codes = [checkout(client, 99999, 1).status_code for _ in range(25)]
     assert set(codes) <= {404, 429} and 429 in codes

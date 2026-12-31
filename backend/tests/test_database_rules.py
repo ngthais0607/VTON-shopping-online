@@ -42,7 +42,7 @@ def rows(db_session):
             subtotal=100,
         )
     ]
-    order.payments = [Payment(amount=100)]
+    order.payments = [Payment(provider="vietqr", amount=100)]
     review = ProductReview(product_id=product.id, user_id=user.id)
     task = VtonTask(
         id="task",

@@ -18,10 +18,11 @@
         <td style="padding: 8px; text-align: right; border-bottom: 1px solid #ddd;">{{ total }}</td>
       </tr>
     </table>
-    {% if transfer_deadline %}
-    <p style="margin-top: 20px;">Please make your transfer before <strong>{{ transfer_deadline }}</strong> (Vietnam time). After that the order expires.</p>
+    {% if pay_before %}
+    <p style="margin-top: 20px;">Please pay by card before <strong>{{ pay_before }}</strong> (Vietnam time). After that the order expires.</p>
+    <p>If you have left the payment page, open this order in <strong>My orders</strong> and choose <strong>Pay now</strong>.</p>
     {% elif pay_on_delivery %}
-    <p style="margin-top: 20px;">You will pay <strong>{{ total }}</strong> when your order arrives. No transfer is needed.</p>
+    <p style="margin-top: 20px;">You will pay <strong>{{ total }}</strong> when your order arrives.</p>
     {% endif %}
   </div>
 </body>

@@ -13,7 +13,7 @@ def persist_order(
     customer_phone: str = "0912345678",
     shipping_address: str = "123 Nguyen Trai, Quan 1, TP Ho Chi Minh",
     notes: str = "Leave with security",
-    payment_method: str = "vietqr",
+    payment_method: str = "stripe",
     status: str = "pending",
     public_code: str | None = None,
 ) -> Order:
@@ -82,7 +82,7 @@ def test_public_tracking_allowlist_keys_and_no_pii(client, db_session, mock_user
         customer_phone="0912345678",
         shipping_address="Secret Address 404",
         notes="Secret Note 123",
-        payment_method="vietqr",
+        payment_method="stripe",
         status="pending",
     )
 
@@ -91,7 +91,7 @@ def test_public_tracking_allowlist_keys_and_no_pii(client, db_session, mock_user
     assert resp.status_code == 200
     data = resp.json()
 
-    # Exact top-level allowed keys
+    # Nothing else may appear on a page that anyone with the link can read
     allowed_keys = {
         "public_code",
         "status",
@@ -104,11 +104,10 @@ def test_public_tracking_allowlist_keys_and_no_pii(client, db_session, mock_user
         "paid_at",
         "timeline",
         "items",
-        "vietqr",
         "customer_name",
         "customer_phone",
     }
-    assert set(data.keys()).issubset(allowed_keys)
+    assert set(data.keys()) == allowed_keys
 
     # Verify absence of internal IDs, address, email, notes
     assert "id" not in data
@@ -130,12 +129,6 @@ def test_public_tracking_allowlist_keys_and_no_pii(client, db_session, mock_user
     assert item_data["size"] == "M"
     assert item_data["color_name"] == "Black"
     assert item_data["quantity"] == 2
-
-    # Verify VietQR details present for pending VietQR order without PII
-    assert data["vietqr"] is not None
-    assert "account_no" in data["vietqr"]
-    assert "bank_id" in data["vietqr"]
-    assert "memo" in data["vietqr"]
 
 
 def test_public_tracking_single_token_names(client, db_session, mock_user_auth):

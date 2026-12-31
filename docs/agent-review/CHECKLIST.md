@@ -11,16 +11,20 @@ Các quy tắc dưới đây lấy từ code và từ các lần rà soát. Code
 - [ ] Đơn COD thu tiền sau khi gửi hàng chỉ đặt `paid_at`, giữ nguyên trạng thái. Xét đã thu tiền bằng `is_order_paid`, không suy từ `status`.
 - [ ] Giá và tồn kho tính ở server. Giá đổi trả 409 `cart_price_changed` trước khi giữ hàng.
 - [ ] `order_items` lưu bản chụp tên, SKU, giá; sửa sản phẩm không làm đổi đơn cũ.
-- [ ] COD bắt đầu `confirmed`, VietQR bắt đầu `pending`. Tối đa 5 đơn `pending` mỗi người.
-- [ ] Cùng `Idempotency-Key` và cùng nội dung trả lại đơn cũ; khác nội dung trả 409.
+- [ ] COD bắt đầu `confirmed`, đơn thẻ bắt đầu `pending`. Tối đa 5 đơn `pending` mỗi người.
+- [ ] Cùng `Idempotency-Key` và cùng nội dung trả lại đơn cũ; khác nội dung trả 409. Áp dụng cho cả đặt hàng và đặt lại.
 
-## Thanh toán VietQR
+## Thanh toán thẻ (Stripe)
 
-- [ ] Webhook so secret bằng `hmac.compare_digest`; secret rỗng thì từ chối.
-- [ ] Giao dịch trùng không ghi nhận hai lần.
-- [ ] Không hồi sinh đơn đã hết hạn hoặc đã hủy. Chuyển khoản trễ, trùng, sai số tiền vào diện đối soát.
-- [ ] Tiền đã vào mà không khớp đơn, hoặc đơn đã thu tiền bị hủy, vẫn phải có chỗ để admin thấy và xử lý.
-- [ ] `DEMO_AUTO_PAY_SECONDS` không có tác dụng ở production. `APP_ENV` chỉ nhận bốn tên trong `config.py`; tên khác thì ứng dụng không khởi động.
+- [ ] Chỉ `integrations/stripe_checkout.py` gọi Stripe. Không giữ khóa hay giao dịch DB khi đang chờ Stripe trả lời.
+- [ ] Webhook kiểm chữ ký của Stripe; chưa có `STRIPE_WEBHOOK_SECRET` thì từ chối. Không tin nội dung webhook hay việc khách quay về: luôn hỏi lại Stripe.
+- [ ] Mọi nơi ghi nhận tiền đi qua `record_payment`. Ghi lần thứ hai không đổi gì và không gửi thêm email.
+- [ ] Mỗi đơn có tối đa một trang thanh toán. Lệnh mở trang và hoàn tiền kèm khóa chống trùng lấy từ mã đơn, và chỉ dùng dữ liệu đã lưu cùng đơn: Stripe từ chối khóa cũ đi với nội dung khác.
+- [ ] Đơn thẻ chỉ được hủy hay hết hạn khi trang thanh toán đã đóng hoặc tiền đã hoàn; `apply_order_transition` chặn trường hợp còn lại.
+- [ ] Không hồi sinh đơn đã hết hạn hoặc đã hủy. Tiền đến trễ hay sai số tiền vào diện đối soát, admin phải tìm thấy được.
+- [ ] Khóa Stripe không có trong code, log hay câu trả lời API. Khóa thật bị từ chối khi `APP_ENV` khác `production`.
+- [ ] `APP_ENV` chỉ nhận bốn tên trong `config.py`; tên khác thì ứng dụng không khởi động.
+- [ ] Đơn VietQR cũ vẫn đọc được: danh sách, trang đơn, trang admin.
 
 ## Tài khoản và quyền truy cập
 

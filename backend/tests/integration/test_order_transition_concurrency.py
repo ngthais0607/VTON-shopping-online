@@ -31,11 +31,12 @@ from app.features.products.model import Product
 from app.features.products.variant_model import ProductVariant
 from app.features.users.model import User
 from app.worker import cron_expire_pending_orders
+from tests.order_helpers import FakeStripe
 
 pytestmark = pytest.mark.integration
 
 
-def _create_pending_order(session_factory):
+def _create_order(session_factory, method="stripe"):
     session = session_factory()
     suffix = uuid4().hex
     admin = User(
@@ -75,11 +76,11 @@ def _create_pending_order(session_factory):
         quantity=1,
         total_amount=product.price,
         currency="USD",
-        status="pending",
+        status="confirmed" if method == "cod" else "pending",
         customer_name="Concurrency Customer",
         customer_phone="0912345678",
         shipping_address="123 Lock Street",
-        payment_method="vietqr",
+        payment_method=method,
         expires_at=datetime.now(timezone.utc) - timedelta(minutes=1),
     )
     item = OrderItem(
@@ -112,7 +113,7 @@ def _session_factory():
 
 def test_admin_transition_rechecks_status_after_waiting_for_lock():
     engine, session_factory = _session_factory()
-    _, product_id, variant_id, order_id = _create_pending_order(session_factory)
+    _, _, variant_id, order_id = _create_order(session_factory, method="cod")
     locking_session = session_factory()
     locked_order = (
         locking_session.query(Order)
@@ -120,21 +121,20 @@ def test_admin_transition_rechecks_status_after_waiting_for_lock():
         .with_for_update()
         .one()
     )
-    apply_order_transition(locked_order, OrderStatus.EXPIRED)
+    apply_order_transition(locked_order, OrderStatus.CANCELLED)
     locking_session.flush()
 
     def mark_paid():
         session = session_factory()
         try:
             try:
-                asyncio.run(
-                    change_order_status(
-                        session,
-                        order_id,
-                        OrderStatus.PAID,
-                        AsyncMock(),
-                        background_tasks=BackgroundTasks(),
-                    )
+                change_order_status(
+                    session,
+                    order_id,
+                    OrderStatus.PAID,
+                    AsyncMock(),
+                    background_tasks=BackgroundTasks(),
+                    gateway=FakeStripe(),
                 )
             except InvalidOrderTransition as exc:
                 return exc.status_code
@@ -149,7 +149,7 @@ def test_admin_transition_rechecks_status_after_waiting_for_lock():
         assert future.result(timeout=5) == 409
 
     verify_session = session_factory()
-    assert verify_session.get(Order, order_id).status == "expired"
+    assert verify_session.get(Order, order_id).status == "cancelled"
     final_variant = verify_session.get(ProductVariant, variant_id)
     assert final_variant.reserved_quantity == 0
     assert final_variant.sold_quantity == 0
@@ -160,7 +160,7 @@ def test_admin_transition_rechecks_status_after_waiting_for_lock():
 
 def test_expiration_worker_rechecks_status_after_waiting_for_lock():
     engine, session_factory = _session_factory()
-    _, product_id, variant_id, order_id = _create_pending_order(session_factory)
+    _, _, variant_id, order_id = _create_order(session_factory)
     locking_session = session_factory()
     locked_order = (
         locking_session.query(Order)
@@ -234,12 +234,11 @@ def test_two_orders_sharing_product_preserve_both_transitions(
         quantity=1,
         total_amount=100,
         currency="USD",
-        status="pending",
+        status="confirmed",
         customer_name="First Buyer",
         customer_phone="0912345678",
         shipping_address="123 Integration Street",
-        payment_method="vietqr",
-        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+        payment_method="cod",
     )
     item1 = OrderItem(
         order=first,
@@ -262,13 +261,14 @@ def test_two_orders_sharing_product_preserve_both_transitions(
         quantity=1,
         total_amount=100,
         currency="USD",
-        status="pending",
+        status="pending" if use_expiration_service else "confirmed",
         customer_name="Second Buyer",
         customer_phone="0912345678",
         shipping_address="123 Integration Street",
-        payment_method="vietqr",
-        expires_at=datetime.now(timezone.utc)
-        + timedelta(minutes=-1 if use_expiration_service else 30),
+        payment_method="stripe" if use_expiration_service else "cod",
+        expires_at=datetime.now(timezone.utc) - timedelta(minutes=1)
+        if use_expiration_service
+        else None,
     )
     item2 = OrderItem(
         order=second,
@@ -302,7 +302,7 @@ def test_two_orders_sharing_product_preserve_both_transitions(
             assert session.get(ProductVariant, variant_id).reserved_quantity == 2
             start.wait(timeout=10)
             if use_worker:
-                assert expire_orders(session) == 1
+                assert expire_orders(session, FakeStripe(), AsyncMock()) == 1
             else:
                 change_order_status(
                     session,
@@ -310,6 +310,7 @@ def test_two_orders_sharing_product_preserve_both_transitions(
                     status,
                     AsyncMock(),
                     background_tasks=BackgroundTasks(),
+                    gateway=FakeStripe(),
                 )
         finally:
             session.close()
@@ -345,7 +346,7 @@ def test_checkout_insert_does_not_deadlock_with_expiration_scan():
     product = Product(
         name=f"Checkout expire {suffix}",
         slug=f"checkout-expire-{suffix}",
-        price=100,
+        price=100_000,
         currency="VND",
         is_active=True,
     )
@@ -369,15 +370,15 @@ def test_checkout_insert_does_not_deadlock_with_expiration_scan():
         user_id=user.id,
         product=product,
         product_name=product.name,
-        unit_price=100,
+        unit_price=100_000,
         quantity=1,
-        total_amount=100,
+        total_amount=100_000,
         currency="VND",
         status="pending",
         customer_name="Earlier Buyer",
         customer_phone="0912345678",
         shipping_address="123 Integration Street",
-        payment_method="vietqr",
+        payment_method="stripe",
         expires_at=datetime.now(timezone.utc) - timedelta(minutes=1),
     )
     item = OrderItem(
@@ -388,9 +389,9 @@ def test_checkout_insert_does_not_deadlock_with_expiration_scan():
         sku=variant.sku,
         size=variant.size,
         color_name=variant.color_name,
-        unit_price=100,
+        unit_price=100_000,
         quantity=1,
-        subtotal=100,
+        subtotal=100_000,
     )
     expiring_order.items = [item]
     setup.add(expiring_order)
@@ -405,7 +406,7 @@ def test_checkout_insert_does_not_deadlock_with_expiration_scan():
         customer_name="Later Buyer",
         customer_phone="0912345678",
         shipping_address="123 Integration Street",
-        payment_method="vietqr",
+        payment_method="stripe",
     )
 
     def pause_checkout_with_product_lock(locked_target):
@@ -418,7 +419,12 @@ def test_checkout_insert_does_not_deadlock_with_expiration_scan():
         try:
             buyer = session.get(User, user_id)
             return checkout_cart(
-                session, buyer, command, AsyncMock(), background_tasks=BackgroundTasks()
+                session,
+                buyer,
+                command,
+                AsyncMock(),
+                background_tasks=BackgroundTasks(),
+                gateway=FakeStripe(),
             )
         finally:
             session.close()
@@ -432,12 +438,12 @@ def test_checkout_insert_does_not_deadlock_with_expiration_scan():
             if "FROM orders" in statement and "orders.expires_at" in statement:
                 expiration_discovered.set()
 
-        connection = session.connection()
-        event.listen(connection, "after_cursor_execute", mark_discovery)
+        # On the engine: the job commits between its steps and may change connection.
+        event.listen(engine, "after_cursor_execute", mark_discovery)
         try:
-            return expire_orders(session)
+            return expire_orders(session, FakeStripe(), AsyncMock())
         finally:
-            event.remove(connection, "after_cursor_execute", mark_discovery)
+            event.remove(engine, "after_cursor_execute", mark_discovery)
             session.close()
 
     with patch(

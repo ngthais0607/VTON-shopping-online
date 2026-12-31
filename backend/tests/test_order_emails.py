@@ -34,7 +34,7 @@ def _order(db_session, **fields) -> Order:
         "total_amount": 100000,
         "currency": "VND",
         "status": "pending",
-        "payment_method": "vietqr",
+        "payment_method": "stripe",
         "expires_at": datetime(2026, 12, 22, 20, 0),  # UTC, as the database stores it
         **fields,
     }
@@ -78,10 +78,12 @@ async def _receipt(db_session, order) -> str:
 
 
 @pytest.mark.anyio
-async def test_transfer_deadline_is_given_in_vietnam_time(db_session):
+async def test_unpaid_card_order_says_until_when_and_where_to_pay(db_session):
     html = await _confirmation(db_session, _order(db_session))
 
-    assert "23/12/2026 03:00</strong> (Vietnam time)" in html
+    assert "pay by card before <strong>23/12/2026 03:00</strong> (Vietnam time)" in html
+    # The email arrives after the shopper may have closed the payment page.
+    assert "<strong>My orders</strong> and choose <strong>Pay now</strong>" in html
     assert "when your order arrives" not in html
 
 

@@ -7,7 +7,7 @@ import { webcrypto } from 'node:crypto';
 import CheckoutPage from '../app/store/checkout/page';
 import { CartProvider } from '../app/store/context/CartContext';
 import { clearAccessToken,setAccessToken } from '../lib/session';
-const {post,get,push} = vi.hoisted(()=>({post:vi.fn(),get:vi.fn(),push:vi.fn()}));
+const {post,get,push,leave} = vi.hoisted(()=>({post:vi.fn(),get:vi.fn(),push:vi.fn(),leave:vi.fn()}));
 vi.mock('@/lib/api',()=>({apiPost:post,apiGet:get}));
 vi.mock('next/navigation',()=>({useRouter:()=>({push,replace:push})}));
 vi.mock('../app/store/components/Header',()=>({Header:()=>null}));
@@ -16,8 +16,10 @@ vi.mock('next/image',()=>({default:({src,alt}:{src:string;alt:string})=><img src
 const order = { id: 11, user_id: 1, product_id: 1, product_name: 'Test product', unit_price: 25, quantity: 1, total: 25, total_amount: 25, currency: 'USD', status: 'confirmed', payment_method: 'cod', payment_status: 'pending', customer_name: 'Customer', customer_phone: '0987654321', shipping_address: '123 Test Street', notes: null, expires_at: null, paid_at: null, created_at: null };
 beforeEach(() => {
   vi.stubGlobal('crypto', webcrypto);
+  vi.stubGlobal('location', {assign:leave});
   post.mockReset();
   push.mockReset();
+  leave.mockReset();
   get.mockImplementation((url: string) => {
     if (url === '/users/me') {
       return Promise.resolve({ id: 1, username: 'customer', email: 'customer@example.com', first_name: 'Customer', last_name: null, role: 'customer', created_at: null, updated_at: null });
@@ -64,7 +66,7 @@ it('submits once when two submit events occur before the response', async () => 
   await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
   expect(post.mock.calls[0][1].payment_method).toBe('cod');
   expect(post.mock.calls[0][1].items).toEqual([{variant_id:101, quantity:1, expected_unit_price:25, expected_currency:'USD'}]);
-  await act(async () => resolve({ message: 'ok', orders: [order, { ...order, id: 12 }], total_amount: 50, payment_method: 'cod', vietqr: null }));
+  await act(async () => resolve({ message: 'ok', orders: [order, { ...order, id: 12 }], total_amount: 50, payment_method: 'cod', checkout_url: null }));
   await waitFor(() => expect(push).toHaveBeenCalledWith('/store/orders/success?order_ids=11,12'));
   expect(JSON.parse(localStorage.getItem('truelook_cart_v2')!)).toEqual([]);
 });
@@ -119,7 +121,7 @@ it('keeps shipping details on lookup failure and enables checkout after a retry'
   fireEvent.click(await screen.findByRole('button', {name: /retry/i}));
   expect(await screen.findByRole('button', {name: /Place Order.*\$25\.00/})).toBeEnabled();
   expect(screen.getByPlaceholderText('John Doe')).toHaveValue('Customer');
-  expect(screen.getByRole('radio', {name: /VietQR/})).toBeDisabled();
+  expect(screen.getByRole('radio', {name: /card/i})).toBeDisabled();
 });
 
 it.each([
@@ -202,22 +204,46 @@ it('reuses the same key after remounting but issues a new one for a new purchase
   expect(post.mock.calls[2][2]['Idempotency-Key']).not.toBe(key);
 });
 
-it.each(['paid', 'expired', 'cancelled', 'pending'])('does not issue another QR for a replayed %s order without a valid transfer', async status => {
+function sellInDong(price = 250_000) {
   const normal = get.getMockImplementation()!;
   get.mockImplementation(async (url: string) => {
     const result = await normal(url);
-    if (url.includes('/lookup')) result[0].currency = 'VND';
+    if (url.includes('/lookup')) Object.assign(result[0], {price, currency:'VND'});
     return result;
   });
+}
+const payPage = 'https://checkout.stripe.com/c/pay/cs_test_1';
+
+it('goes from a card order straight to the payment page, and "Back" leads to the order', async () => {
+  sellInDong();
   const form = await checkoutForm();
-  const expires_at = status === 'pending' ? new Date(Date.now() - 1000).toISOString() : null;
-  post.mockResolvedValueOnce({orders:[{...order,status,public_code:'TL1',expires_at}],payment_method:'vietqr',
-    vietqr: status === 'pending' ? null : {qr_url:'/qr-code',account_no:'test',account_name:'Test',memo:'TL1',amount:25}});
-  fireEvent.click(screen.getByRole('radio',{name:/VietQR/}));
+  post.mockResolvedValueOnce({orders:[{...order,status:'pending',payment_method:'stripe',public_code:'TL1'}],
+    payment_method:'stripe', checkout_url:payPage});
+  fireEvent.click(screen.getByRole('radio',{name:/card/i}));
   fireEvent.submit(form);
-  await waitFor(() => expect(push).toHaveBeenCalled());
-  expect(screen.queryByAltText('VietQR Payment Code')).toBeNull();
-  if (status !== 'paid') expect(push).toHaveBeenCalledWith('/store/orders/TL1');
+  await waitFor(() => expect(leave).toHaveBeenCalledWith(payPage));
+  expect(post.mock.calls[0][1].payment_method).toBe('stripe');
+  expect(document.location.pathname).toBe('/store/orders/TL1');
+  expect(push).not.toHaveBeenCalled();
+  expect(JSON.parse(localStorage.getItem('truelook_cart_v2')!)).toEqual([]);
+  // The bag is empty now, but that is not what a shopper on the way to pay should read.
+  expect(screen.getByRole('status')).toHaveTextContent('Opening the payment page');
+  expect(screen.queryByText('Your bag is empty.')).toBeNull();
+});
+
+it.each([
+  ['Stripe is not answering', 'pending'],
+  ['a repeated request finds it paid', 'paid'],
+  ['a repeated request finds it expired', 'expired'],
+])('opens the card order itself when %s', async (_, status) => {
+  sellInDong();
+  const form = await checkoutForm();
+  post.mockResolvedValueOnce({orders:[{...order,status,payment_method:'stripe',public_code:'TL1'}],
+    payment_method:'stripe', checkout_url:null});
+  fireEvent.click(screen.getByRole('radio',{name:/card/i}));
+  fireEvent.submit(form);
+  await waitFor(() => expect(push).toHaveBeenCalledWith('/store/orders/TL1'));
+  expect(leave).not.toHaveBeenCalled();
 });
 
 it('keeps the cart and entered fields after checkout failure', async () => {
@@ -230,17 +256,11 @@ it('keeps the cart and entered fields after checkout failure', async () => {
 });
 
 it.each([
-  [0, false], [0.49, false], [0.5, true], [9_999_999_999.49, true], [9_999_999_999.5, false],
-] as const)('checks VietQR rounding limits for %s VND while keeping COD available', async (price, allowed) => {
-  const normal = get.getMockImplementation()!;
-  get.mockImplementation(async (url: string) => {
-    const result = await normal(url);
-    if (url.includes('/lookup')) Object.assign(result[0], {price, currency:'VND'});
-    return result;
-  });
+  [0, false], [14_999.49, false], [14_999.5, true], [999_999_999.49, true], [999_999_999.5, false],
+] as const)('offers a card for %s VND only within the limits, and COD always', async (price, allowed) => {
+  sellInDong(price);
   const form = await checkoutForm();
-  const qr = screen.getByRole('radio', {name:/VietQR/});
-  expect(qr).toHaveProperty('disabled', !allowed);
+  expect(screen.getByRole('radio', {name:/card/i})).toHaveProperty('disabled', !allowed);
   expect(screen.getByRole('button', {name:/Place Order/})).toBeEnabled();
   if (price === 0) {
     post.mockResolvedValueOnce({orders:[order],payment_method:'cod'});
@@ -262,43 +282,4 @@ it('blocks checkout when the combined total exceeds the order amount limit', asy
   expect(screen.getByRole('button', {name:/Place Order/})).toBeDisabled();
   fireEvent.submit(form);
   expect(post).not.toHaveBeenCalled();
-});
-
-it('does not keep showing a VietQR code beyond the payment deadline', async () => {
-  const normal = get.getMockImplementation()!;
-  get.mockImplementation(async (url: string) => {
-    const result = await normal(url);
-    if (url.includes('/lookup')) result[0].currency = 'VND';
-    return result;
-  });
-  const form = await checkoutForm();
-  const pending = {...order, status:'pending', payment_method:'vietqr', currency:'VND',
-    public_code:'TLTEST', expires_at: new Date(Date.now() - 1000).toISOString()};
-  post.mockResolvedValueOnce({orders:[pending],payment_method:'vietqr',
-    vietqr:{qr_url:'/qr-code',account_no:'test',account_name:'Test',memo:'TLTEST',amount:25}});
-  fireEvent.click(screen.getByRole('radio',{name:/VietQR/}));
-  fireEvent.submit(form);
-  await waitFor(()=>expect(push).toHaveBeenCalledWith('/store/orders/TLTEST'));
-  expect(screen.queryByAltText('VietQR Payment Code')).toBeNull();
-});
-
-it('shows in the payment dialog when the transfer is due, then leaves by itself once it is paid', async () => {
-  const normal = get.getMockImplementation()!;
-  let status = 'pending';
-  get.mockImplementation(async (url: string) => {
-    if (url === '/orders/11') return {...order, status};
-    const result = await normal(url);
-    if (url.includes('/lookup')) result[0].currency = 'VND';
-    return result;
-  });
-  const form = await checkoutForm();
-  post.mockResolvedValueOnce({orders:[{...order, status:'pending', payment_method:'vietqr', currency:'VND',
-    public_code:'TLTEST', expires_at: new Date(Date.now() + 30 * 60_000).toISOString()}], payment_method:'vietqr',
-    vietqr:{qr_url:'/qr-code',account_no:'test',account_name:'Test',memo:'TL11',amount:25}});
-  fireEvent.click(screen.getByRole('radio',{name:/VietQR/}));
-  fireEvent.submit(form);
-  expect(await screen.findByRole('timer')).toHaveTextContent(/^(30 min 0|29 min \d+) s left$/);
-  expect(screen.getByText(/waiting for your transfer/i)).toBeInTheDocument();
-  status = 'paid';
-  await waitFor(() => expect(push).toHaveBeenCalledWith('/store/orders/success?codes=TLTEST&order_ids=11'), {timeout: 5000});
 });

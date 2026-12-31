@@ -1,4 +1,4 @@
-import { OrderStatus } from "@/lib/types";
+import { OrderPaymentMethod, OrderStatus } from "@/lib/types";
 
 
 export type OrderStatusTone = "amber" | "blue" | "green" | "red" | "slate";
@@ -28,16 +28,23 @@ export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
   expired: "Expired",
 };
 
-/** Money that reached the bank but did not settle the order. */
-const PAYMENT_PROBLEMS: Record<string, string> = {
-  late_payment: "Late payment",
-  amount_mismatch: "Amount mismatch",
-  duplicate_payment: "Duplicate payment",
+export const PAYMENT_METHOD_LABELS: Record<OrderPaymentMethod, string> = {
+  stripe: "Card",
+  cod: "Cash on delivery",
+  vietqr: "VietQR transfer",
+};
+
+const PAYMENT_STATES: Record<string, { label: string; tone: OrderStatusTone }> = {
+  refunded: { label: "Refunded", tone: "slate" },
+  // Money that arrived but did not settle the order.
+  late_payment: { label: "Late payment", tone: "red" },
+  amount_mismatch: { label: "Amount mismatch", tone: "red" },
+  duplicate_payment: { label: "Duplicate payment", tone: "red" },
 };
 
 /** Label and colour of an order or payment state, for every admin page. */
 export function getAdminStatus(status: string): { label: string; tone: OrderStatusTone } {
-  if (status in PAYMENT_PROBLEMS) return { label: PAYMENT_PROBLEMS[status], tone: "red" };
+  if (status in PAYMENT_STATES) return PAYMENT_STATES[status];
   const known = status as OrderStatus;
   return { label: ORDER_STATUS_LABELS[known] ?? status, tone: presentations[known]?.tone ?? "slate" };
 }

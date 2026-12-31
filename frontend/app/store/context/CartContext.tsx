@@ -341,7 +341,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   };
 
   const totalAmount = useMemo(() => {
-    // API prices have two decimal places. Sum in minor units before rounding for VietQR.
+    // API prices have two decimal places. Sum in minor units before rounding to whole dong.
     return cartItems.reduce((sum, item) => {
       const price = item.variant?.price ?? item.product?.price ?? 0;
       return sum + Math.round(price * 100) * item.quantity;

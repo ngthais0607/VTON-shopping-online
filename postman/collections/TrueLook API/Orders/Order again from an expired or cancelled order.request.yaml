@@ -1,6 +1,7 @@
 $kind: http-request
 url: "{{baseUrl}}/api/v1/orders/track/:public_code/reorder"
 method: POST
+description: "Places the same items again as a card order at today's prices. The answer is the same as for checkout, with checkout_url. An Idempotency-Key header of up to 64 characters protects a retry."
 pathVariables:
   public_code: "{{public_code}}"
 order: 3000

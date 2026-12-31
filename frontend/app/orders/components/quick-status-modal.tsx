@@ -9,8 +9,8 @@ DialogHeader,
 DialogTitle,
 } from "@/components/ui/dialog";
 import { apiPut } from "@/lib/api";
-import { useVietQRDeadline, vietQRDeadlinePassed } from "@/hooks/use-vietqr-deadline";
-import { ORDER_STATUS_LABELS } from "@/lib/order-status";
+import { paymentDeadlinePassed, usePaymentDeadline } from "@/hooks/use-payment-deadline";
+import { ORDER_STATUS_LABELS, PAYMENT_METHOD_LABELS } from "@/lib/order-status";
 import { Order, OrderPaymentMethod, OrderStatus } from "@/lib/types";
 import { formatCurrency } from "@/lib/utils";
 import { Banknote, Check, CheckCircle2, Loader2, Truck, XCircle } from "lucide-react";
@@ -27,6 +27,13 @@ interface QuickStatusModalProps {
 
 /** Mirrors backend/app/features/orders/domain.py `_ALLOWED_TRANSITIONS`; the server stays authoritative. */
 const ALLOWED_TRANSITIONS: Record<OrderPaymentMethod, Partial<Record<OrderStatus, OrderStatus[]>>> = {
+  // A card order becomes paid or expired by itself, as Stripe reports it.
+  stripe: {
+    pending: ["cancelled"],
+    paid: ["shipped", "cancelled"],
+    shipped: ["delivered", "cancelled"],
+    delivered: ["cancelled"],
+  },
   vietqr: {
     pending: ["paid", "cancelled", "expired"],
     paid: ["shipped", "cancelled"],
@@ -50,22 +57,29 @@ const ACTIONS: Partial<Record<OrderStatus, { label: string; hint: string; icon: 
   expired: { label: "Mark as expired", hint: "Payment window has passed", icon: XCircle },
 };
 
+/** Cancelling a card order also gives back what was paid for it. */
+function refundNote(order: Order) {
+  if (order.payment_method !== "stripe") return "";
+  if (order.payment_status === "paid") return ` The card payment of ${formatCurrency(order.total_amount, order.currency)} is refunded in full.`;
+  return order.payment_status === "pending" ? " If the customer has just paid, the payment is refunded in full." : "";
+}
+
 /** Steps nothing leads back from: they are saved only after a second click. */
-const CONFIRMATIONS: Partial<Record<OrderStatus, { question: (id: number) => string; back: string; confirm: string; danger?: boolean }>> = {
+const CONFIRMATIONS: Partial<Record<OrderStatus, { question: (order: Order) => string; back: string; confirm: string; danger?: boolean }>> = {
   cancelled: {
-    question: id => `Cancel order #${id}? Reserved stock is released and this cannot be undone.`,
+    question: order => `Cancel order #${order.id}? Reserved stock is released and this cannot be undone.${refundNote(order)}`,
     back: "Keep order",
     confirm: "Yes, cancel order",
     danger: true,
   },
   expired: {
-    question: id => `Mark order #${id} as expired? Check that this transfer has not arrived. Reserved stock is released and this cannot be undone.`,
+    question: order => `Mark order #${order.id} as expired? Check that this transfer has not arrived. Reserved stock is released and this cannot be undone.`,
     back: "Go back",
     confirm: "Yes, mark as expired",
     danger: true,
   },
   paid: {
-    question: id => `Mark order #${id} as paid? Check that you received this amount. This cannot be undone.`,
+    question: order => `Mark order #${order.id} as paid? Check that you received this amount. This cannot be undone.`,
     back: "Go back",
     confirm: "Yes, mark as paid",
   },
@@ -75,7 +89,7 @@ export function getNextStatuses(
   order: Pick<Order, "payment_method" | "status"> & Partial<Pick<Order, "paid_at" | "payment_status" | "expires_at">>,
 ): OrderStatus[] {
   const next = ALLOWED_TRANSITIONS[order.payment_method]?.[order.status] ?? [];
-  return order.paid_at || order.payment_status === "paid" || vietQRDeadlinePassed(order)
+  return order.paid_at || order.payment_status === "paid" || paymentDeadlinePassed(order)
     ? next.filter(status => status !== "paid")
     : next;
 }
@@ -85,14 +99,14 @@ export function QuickStatusModal({ order, isOpen, onClose, onStatusUpdated }: Qu
   const [error, setError] = useState<string | null>(null);
   const [loadingStatus, setLoadingStatus] = useState<string | null>(null);
   const [asking, setAsking] = useState<OrderStatus | null>(null);
-  useVietQRDeadline(isOpen ? order : null);
+  usePaymentDeadline(isOpen ? order : null);
 
   if (!order) return null;
 
   const next = getNextStatuses(order);
   const forward = next.filter((status) => status !== "cancelled");
   const canCancel = next.includes("cancelled");
-  // The transfer window can close while the question is on screen.
+  // The payment window can close while the question is on screen.
   const target = asking && next.includes(asking) ? asking : null;
   const confirmation = target && CONFIRMATIONS[target];
 
@@ -128,7 +142,7 @@ export function QuickStatusModal({ order, isOpen, onClose, onStatusUpdated }: Qu
           <DialogDescription className="text-xs text-muted-foreground">
             Current status: <span className="font-semibold text-foreground">{ORDER_STATUS_LABELS[order.status]}</span>
             {" · "}
-            {order.payment_method === "cod" ? "Cash on delivery" : "VietQR"}
+            {PAYMENT_METHOD_LABELS[order.payment_method]}
           </DialogDescription>
         </DialogHeader>
 
@@ -144,15 +158,11 @@ export function QuickStatusModal({ order, isOpen, onClose, onStatusUpdated }: Qu
           </p>
         ) : target && confirmation ? (
           <div className="space-y-3 py-4">
-            <p className="text-sm text-foreground">{confirmation.question(order.id)}</p>
+            <p className="text-sm text-foreground">{confirmation.question(order)}</p>
             {target !== "cancelled" && (
               <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 rounded border border-border bg-background p-3 text-sm">
                 <dt className="text-muted-foreground">Amount</dt>
                 <dd className="text-right font-semibold text-foreground">{formatCurrency(order.total ?? order.total_amount, order.currency)}</dd>
-                {order.payment_memo && <>
-                  <dt className="text-muted-foreground">Transfer memo</dt>
-                  <dd className="text-right font-mono font-semibold text-foreground">{order.payment_memo}</dd>
-                </>}
               </dl>
             )}
             <div className="flex justify-end gap-2">

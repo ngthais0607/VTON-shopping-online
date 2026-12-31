@@ -13,7 +13,7 @@ def test_checkout_rejects_payload_with_only_product_id(client, mock_user_auth):
         "customer_name": "Nguyen Van A",
         "customer_phone": "0912345678",
         "shipping_address": "123 Le Loi, Q1, HCMC",
-        "payment_method": "vietqr",
+        "payment_method": "stripe",
     }
     response = client.post("/api/v1/orders/checkout-cart", json=payload)
     assert response.status_code == 422
@@ -71,7 +71,7 @@ def test_checkout_multi_variant_allocates_exact_variant(
         "customer_name": "Tran Van B",
         "customer_phone": "0987654321",
         "shipping_address": "456 Nguyen Hue, Q1, HCMC",
-        "payment_method": "vietqr",
+        "payment_method": "stripe",
     }
     response = client.post("/api/v1/orders/checkout-cart", json=payload)
     assert response.status_code == 201
@@ -105,7 +105,7 @@ def test_apply_order_transition_raises_when_item_lacks_variant():
         customer_name="Test",
         customer_phone="123",
         shipping_address="Street",
-        payment_method=OrderPaymentMethod.VIETQR.value,
+        payment_method=OrderPaymentMethod.STRIPE.value,
         total_amount=100.0,
         currency="VND",
         status=OrderStatus.PENDING.value,

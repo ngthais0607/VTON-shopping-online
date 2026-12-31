@@ -9,8 +9,6 @@ def test_settings_requires_minio_credentials():
         Settings(
             _env_file=None,
             secret_key="test-secret-at-least-32-chars-long!",
-            vietqr_bank_id="MB",
-            vietqr_account_no="123456789",
             minio_access_key="",
             minio_secret_key="",
         )
@@ -26,8 +24,6 @@ def test_settings_raises_when_minio_credentials_missing(monkeypatch):
         Settings(
             _env_file=None,
             secret_key="test-secret-at-least-32-chars-long!",
-            vietqr_bank_id="MB",
-            vietqr_account_no="123456789",
         )
     errors = str(exc_info.value)
     assert "minio_access_key" in errors or "minio_secret_key" in errors

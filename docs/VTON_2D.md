@@ -68,13 +68,13 @@ API ────┤                (cùng một Redis)
 |---|---|---|
 | Vai trò | Thợ vẽ ảnh thử đồ | Lo email và đơn hàng, **không dính tới thử đồ** |
 | Lệnh khởi động | `arq app.vton_worker.WorkerSettings` | `arq app.worker.WorkerSettings` |
-| Có việc thì làm | Vẽ một ảnh thử đồ | Gửi email xác nhận đơn, email đã nhận tiền, email chào mừng; tự thanh toán đơn VietQR khi demo |
-| Làm theo lịch | Mỗi 30 giây tìm tác vụ kẹt. Mỗi giờ, phút thứ 7, xóa ảnh hết hạn | Mỗi phút cho hết hạn các đơn VietQR quá 30 phút chưa trả |
+| Có việc thì làm | Vẽ một ảnh thử đồ | Gửi email xác nhận đơn, email đã nhận tiền, email chào mừng |
+| Làm theo lịch | Mỗi 30 giây tìm tác vụ kẹt. Mỗi giờ, phút thứ 7, xóa ảnh hết hạn | Mỗi phút tìm đơn thẻ quá 30 phút chưa trả: đóng trang thanh toán ở Stripe rồi nhả hàng |
 | Số việc cùng lúc | 1 | 10 |
 | Một việc chạy tối đa | 61 phút | 1 phút |
-| Nếu nó tắt | Khách vẫn gửi được ảnh, nhưng ảnh đứng ở "Waiting in queue…" tới khi nó chạy lại. Ảnh hết hạn cũng chưa được xóa | Thử đồ vẫn chạy. Email, đơn hết hạn và phần tự thanh toán đứng lại tới khi bật lên |
+| Nếu nó tắt | Khách vẫn gửi được ảnh, nhưng ảnh đứng ở "Waiting in queue…" tới khi nó chạy lại. Ảnh hết hạn cũng chưa được xóa | Thử đồ vẫn chạy. Email và đơn hết hạn đứng lại tới khi bật lên |
 
-**Vì sao tách làm hai:** vẽ ảnh thì chậm, việc của đơn hàng thì gấp. Nếu chung một worker, ảnh đang vẽ chiếm chỗ và email, đơn hết hạn, phần tự thanh toán phải chờ theo. Tách ra thì token Hugging Face cũng chỉ nằm ở một container.
+**Vì sao tách làm hai:** vẽ ảnh thì chậm, việc của đơn hàng thì gấp. Nếu chung một worker, ảnh đang vẽ chiếm chỗ, email và đơn hết hạn phải chờ theo. Tách ra thì token Hugging Face cũng chỉ nằm ở một container.
 
 **Ba việc của `vton_worker`:**
 

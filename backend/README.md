@@ -31,7 +31,7 @@ if (-not (Test-Path .env)) { Copy-Item ../.env.example .env }
 
 On Linux, use Python 3.12, `requirements-dev-lock.txt`, and `.venv/bin/python`. The application reads `.env` from the working directory; process environment variables take precedence.
 
-In `backend/.env`, set `DATABASE_URL` to MariaDB at `localhost:3307`, `REDIS_URL` to Redis at `localhost:6379`, and `MINIO_ENDPOINT=localhost:9000`. If the root `.env` sets `MARIADB_PORT`, `REDIS_PORT`, or `MINIO_PORT`, use those ports instead. `DATABASE_URL` is not in `.env.example`; without it the application falls back to a local SQLite file. Use the same credentials as Compose and URL-encode special characters in connection strings. Keep the VietQR, VTON, and MinIO settings in sync between the API and the workers if you run them together.
+In `backend/.env`, set `DATABASE_URL` to MariaDB at `localhost:3307`, `REDIS_URL` to Redis at `localhost:6379`, and `MINIO_ENDPOINT=localhost:9000`. If the root `.env` sets `MARIADB_PORT`, `REDIS_PORT`, or `MINIO_PORT`, use those ports instead. `DATABASE_URL` is not in `.env.example`; without it the application falls back to a local SQLite file. Use the same credentials as Compose and URL-encode special characters in connection strings. Keep the Stripe, VTON, and MinIO settings in sync between the API and the workers if you run them together.
 
 ```powershell
 .venv/Scripts/python.exe -m alembic upgrade head
@@ -47,11 +47,11 @@ The native API only serves HTTP. Run `docker compose up -d --wait arq_worker vto
 | [app/main.py](app/main.py) | Application setup, middleware, and router registration |
 | [app/features/](app/features/) | Routers, schemas, and business logic by feature |
 | [app/core/](app/core/) | Settings, database connection, authentication, and error handling |
-| [app/integrations/](app/integrations/) | MinIO, Redis, SMTP, VietQR, and FASHN try-on clients |
+| [app/integrations/](app/integrations/) | MinIO, Redis, SMTP, Stripe, and FASHN try-on clients |
 | [app/worker.py](app/worker.py) · [app/vton_worker.py](app/vton_worker.py) | Order and email queue, and the dedicated try-on queue |
 | [alembic/versions/](alembic/versions/) | Migration history |
 
-When changing checkout, keep the `variant_id` contract, the server-side price and stock recalculation, and the order-item snapshots taken at order time. Read the [payment setup](../docs/PAYMENT_SETUP.md) before changing the VietQR flow.
+When changing checkout, keep the `variant_id` contract, the server-side price and stock recalculation, and the order-item snapshots taken at order time. Read the [payment setup](../docs/PAYMENT_SETUP.md) before changing card payments.
 
 ## Tests
 

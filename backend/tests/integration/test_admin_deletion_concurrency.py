@@ -17,6 +17,7 @@ from app.features.products.variant_model import ProductVariant
 from app.features.products.variant_service import delete_variant
 from app.features.users.model import User
 from app.features.users.service import delete_user
+from tests.order_helpers import FakeStripe
 
 pytestmark = pytest.mark.integration
 
@@ -130,6 +131,7 @@ def test_variant_ordered_while_an_admin_deletes_it_is_kept():
                 ),
                 AsyncMock(),
                 background_tasks=BackgroundTasks(),
+                gateway=FakeStripe(),
             )
             delete_variant(admin, variant_id)
         with sessions() as verify:

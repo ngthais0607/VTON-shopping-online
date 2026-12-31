@@ -25,6 +25,8 @@ class Settings(BaseSettings):
         extra="ignore",
         frozen=True,
         validate_default=True,
+        # A startup error must not print the key or password it refuses.
+        hide_input_in_errors=True,
     )
 
     database_url: str = "sqlite:///./app.db"
@@ -38,7 +40,8 @@ class Settings(BaseSettings):
     refresh_cookie_secure: bool = True
     refresh_cookie_samesite: str = "lax"
 
-    order_expire_minutes: int = Field(default=30, gt=0)
+    # A Stripe payment page lives 24 hours at most, and stays open a little longer than this.
+    order_expire_minutes: int = Field(default=30, gt=0, le=1380)
     low_stock_threshold: int = Field(default=20, ge=1)
 
     redis_url: str = "memory://"
@@ -56,15 +59,12 @@ class Settings(BaseSettings):
     minio_secure: bool = False
     minio_external_url: str = ""
 
-    vietqr_bank_id: str = Field(min_length=1)
-    vietqr_bank_name: str = "MB Bank (Ngan hang Quan doi)"
-    vietqr_account_no: str = Field(min_length=1)
-    vietqr_account_name: str = "TRUELOOK"
-    vietqr_webhook_secret: str = ""
-    # Offset for webhook transacted_at values sent without one (Vietnam: UTC+7).
-    vietqr_webhook_utc_offset_minutes: int = Field(default=420, ge=-720, le=840)
-    # Demo only: auto-confirm VietQR orders after N seconds (0 = off). Ignored in production.
-    demo_auto_pay_seconds: int = Field(default=0, ge=0)
+    # Stripe sandbox key (sk_test_...). Empty turns card payment off; COD still works.
+    stripe_secret_key: str = ""
+    # Signs Stripe's calls to /orders/stripe-webhook. Empty refuses every call.
+    stripe_webhook_secret: str = ""
+    # Where shoppers open the storefront: Stripe sends them back here after paying.
+    storefront_url: str = "http://localhost:3000"
 
     vton_enabled: bool = True
     # FASHN VTON v1.5 Gradio app: the public Space or your own server running it.
@@ -98,6 +98,37 @@ class Settings(BaseSettings):
     @classmethod
     def normalize_app_env(cls, value: Any) -> Any:
         return value.strip().lower() if isinstance(value, str) else value
+
+    @field_validator("stripe_secret_key")
+    @classmethod
+    def validate_stripe_secret_key(cls, value: str, info: ValidationInfo) -> str:
+        key = value.strip()
+        if key and not key.startswith(("sk_", "rk_")):
+            raise ValueError(
+                "STRIPE_SECRET_KEY must be the secret key, which starts with sk_test_"
+            )
+        if "_live_" in key and info.data.get("app_env") != "production":
+            raise ValueError(
+                "STRIPE_SECRET_KEY is a live key, which charges real cards. "
+                "Use a sk_test_ key, or set APP_ENV=production"
+            )
+        return key
+
+    @field_validator("stripe_webhook_secret")
+    @classmethod
+    def validate_stripe_webhook_secret(cls, value: str) -> str:
+        secret = value.strip()
+        if secret and not secret.startswith("whsec_"):
+            raise ValueError("STRIPE_WEBHOOK_SECRET must start with whsec_")
+        return secret
+
+    @field_validator("storefront_url")
+    @classmethod
+    def validate_storefront_url(cls, value: str) -> str:
+        url = value.strip().rstrip("/")
+        if not url.startswith(("http://", "https://")):
+            raise ValueError("STOREFRONT_URL must start with http:// or https://")
+        return url
 
     @field_validator("minio_external_url", mode="before")
     @classmethod

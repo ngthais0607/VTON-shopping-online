@@ -44,9 +44,9 @@ def _make_domain_order(
     return order, variant
 
 
-def test_vietqr_delivery_lifecycle_transitions():
+def test_card_delivery_lifecycle_transitions():
     order, variant = _make_domain_order(
-        OrderPaymentMethod.VIETQR, OrderStatus.PENDING, reserved=2, sold=0
+        OrderPaymentMethod.STRIPE, OrderStatus.PENDING, reserved=2, sold=0
     )
 
     # pending -> paid (deducts reserved, increases sold)
@@ -100,7 +100,7 @@ def test_cod_delivery_lifecycle_transitions():
 
 
 def test_invalid_lifecycle_transitions():
-    order, _ = _make_domain_order(OrderPaymentMethod.VIETQR, OrderStatus.PENDING)
+    order, _ = _make_domain_order(OrderPaymentMethod.STRIPE, OrderStatus.PENDING)
 
     # Cannot skip directly from pending to delivered
     with pytest.raises(InvalidOrderTransition):
@@ -151,7 +151,7 @@ def test_customer_can_cancel_pending_order_and_restores_inventory(
         customer_phone="0912345678",
         shipping_address="123 Duong Le Loi, TP HCM",
         total_amount=Decimal("400000.00"),
-        payment_method=OrderPaymentMethod.VIETQR.value,
+        payment_method=OrderPaymentMethod.STRIPE.value,
         status=OrderStatus.PENDING.value,
     )
     db_session.add(order)
@@ -235,7 +235,7 @@ def test_customer_cannot_cancel_already_paid_or_other_user_order(
         customer_phone="0912345678",
         shipping_address="123 Duong Le Loi, TP HCM",
         total_amount=Decimal("100000.00"),
-        payment_method=OrderPaymentMethod.VIETQR.value,
+        payment_method=OrderPaymentMethod.STRIPE.value,
         status=OrderStatus.PAID.value,
     )
     db_session.add(paid_order)

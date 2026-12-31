@@ -32,7 +32,7 @@ def test_revenue_retains_paid_fulfilled_orders_and_excludes_cancelled(db_session
             payment_method="vietqr",
         )
         if payment_paid:
-            order.payments = [Payment(amount=100, status="paid")]
+            order.payments = [Payment(provider="vietqr", amount=100, status="paid")]
         db_session.add(order)
     db_session.flush()
     assert get_metrics(db_session, use_cache=False).revenue == 300

@@ -1,0 +1,7 @@
+$kind: http-request
+url: "{{baseUrl}}/api/v1/orders/track/:public_code/payment"
+method: POST
+description: "For the buyer or an admin. Asks Stripe for the state of the payment and records it if it is paid. While the order can still be paid, checkout_url is the page to pay on; otherwise it is null. HTTP 503 means that Stripe did not answer."
+pathVariables:
+  public_code: "{{public_code}}"
+order: 3500

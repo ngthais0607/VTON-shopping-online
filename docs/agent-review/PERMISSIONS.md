@@ -38,7 +38,7 @@ pnpm exec eslint . --max-warnings=0
 - Tạo hoặc sửa migration.
 - Bật/tắt Docker, chạy `run_integration.py` hoặc `compose_smoke.py`.
 - `git commit`, `push`, tạo nhánh hay PR.
-- Gọi dịch vụ ngoài: FASHN/Hugging Face, SMTP, VietQR.
+- Gọi dịch vụ ngoài: FASHN/Hugging Face, SMTP, Stripe.
 
 ## Không được làm
 

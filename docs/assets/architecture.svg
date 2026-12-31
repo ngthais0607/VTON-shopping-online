@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="1262" viewBox="0 0 1280 1262" role="img" aria-labelledby="title description">
   <title id="title">TrueLook application architecture</title>
-  <desc id="description">Next.js storefront and admin dashboard call the FastAPI API. The API uses MariaDB through SQLAlchemy, Redis for caching, rate limits and queued jobs, and MinIO for product images and private try-on photos. Next.js rewrites and optimizes product images from MinIO. Two ARQ workers consume Redis jobs and update MariaDB. arq_worker sends optional email through SMTP and expires unpaid orders. vton_worker sends the shopper photo and the garment photo to the FASHN VTON v1.5 app, stores the result in MinIO and deletes expired photos.</desc>
+  <desc id="description">Next.js storefront and admin dashboard call the FastAPI API. The API uses MariaDB through SQLAlchemy, Redis for caching, rate limits and queued jobs, and MinIO for product images and private try-on photos. Next.js rewrites and optimizes product images from MinIO. Two ARQ workers consume Redis jobs and update MariaDB. Shoppers pay by card on Stripe's hosted page; the API and arq_worker ask Stripe what was paid. arq_worker sends optional email through SMTP, closes overdue payment pages and expires unpaid orders. vton_worker sends the shopper photo and the garment photo to the FASHN VTON v1.5 app, stores the result in MinIO and deletes expired photos.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10Z" fill="#64748b"/></marker>
     <marker id="blue-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#2563eb"/></marker>
@@ -35,6 +35,15 @@
   <path class="edge both" d="M290 915H225V750"/>
   <text x="208" y="797" text-anchor="end" class="label">Orders + try-on tasks</text>
 
+  <path class="edge" d="M380 175H130V330" stroke-dasharray="6 6"/>
+  <text x="148" y="163" class="label">Redirect to pay by card</text>
+  <path class="edge both" d="M250 395H212"/>
+  <rect x="48" y="330" width="164" height="130" rx="18" fill="#fff" stroke="#cbd5e1" stroke-width="1.5"/>
+  <text x="70" y="370" class="heading">Stripe</text>
+  <text x="70" y="398" font-size="15" fill="#475569">Payment page</text>
+  <text x="70" y="420" font-size="15" fill="#475569">Signed webhook</text>
+  <text x="70" y="444" font-size="15" fill="#64748b">Sandbox only</text>
+
   <rect x="380" y="120" width="520" height="110" rx="18" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.5"/>
   <rect x="406" y="151" width="45" height="40" rx="6" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
   <path d="M407 162H450" stroke="#2563eb" stroke-width="1.5"/>
@@ -48,7 +57,7 @@
   <text x="280" y="387" font-size="17" fill="#cbd5e1">Routers → feature services → domain rules / integrations</text>
   <rect x="280" y="414" width="167" height="35" rx="9" fill="#1e293b"/><text x="363" y="437" class="chip">Users + sessions</text>
   <rect x="460" y="414" width="232" height="35" rx="9" fill="#1e293b"/><text x="576" y="437" class="chip">Catalog + variant inventory</text>
-  <rect x="705" y="414" width="295" height="35" rx="9" fill="#1e293b"/><text x="852" y="437" class="chip">Orders + COD / VietQR payments</text>
+  <rect x="705" y="414" width="295" height="35" rx="9" fill="#1e293b"/><text x="852" y="437" class="chip">Orders + COD / card payments</text>
   <rect x="280" y="462" width="167" height="33" rx="9" fill="#1e293b"/><text x="363" y="484" class="chip">2D virtual try-on</text>
   <rect x="460" y="462" width="232" height="33" rx="9" fill="#1e293b"/><text x="576" y="484" class="chip">Dashboard + reviews</text>
   <rect x="705" y="462" width="295" height="33" rx="9" fill="#1e293b"/><text x="852" y="484" class="chip">Image validation + storage</text>
@@ -77,7 +86,7 @@
   <rect x="315" y="874" width="400" height="112" rx="14" fill="#fff" stroke="#c4b5fd" stroke-width="1.5"/>
   <text x="338" y="911" class="heading">arq_worker</text>
   <text x="338" y="939" class="detail">Emails · expires unpaid orders</text>
-  <text x="338" y="965" font-size="15" fill="#6d28d9">Pays VietQR orders by itself in demos</text>
+  <text x="338" y="965" font-size="15" fill="#6d28d9">Closes overdue Stripe payment pages first</text>
 
   <rect x="790" y="874" width="400" height="112" rx="14" fill="#fff" stroke="#c4b5fd" stroke-width="1.5"/>
   <text x="813" y="911" class="heading">vton_worker</text>
@@ -103,5 +112,5 @@
 
   <path d="M56 1204H1224" stroke="#e2e8f0"/>
   <text x="56" y="1234" font-size="14" fill="#64748b">CURRENT IMPLEMENTATION</text>
-  <text x="1224" y="1234" text-anchor="end" font-size="14" fill="#64748b">Solid: application traffic · Dashed: product image delivery / optional email</text>
+  <text x="1224" y="1234" text-anchor="end" font-size="14" fill="#64748b">Solid: application traffic · Dashed: product images / redirect to Stripe / optional email</text>
 </svg>

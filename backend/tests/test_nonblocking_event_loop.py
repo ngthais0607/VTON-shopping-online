@@ -16,6 +16,7 @@ from app.features.users import router as user_router
 from app.features.users.model import User
 from app.features.users.schemas import UserCreate
 from app.features.users.service import register_user
+from tests.order_helpers import FakeStripe
 
 
 def test_db_lock_endpoints_are_synchronous():
@@ -23,6 +24,9 @@ def test_db_lock_endpoints_are_synchronous():
     # so FastAPI executes them in the worker threadpool instead of blocking the main event loop.
     assert not inspect.iscoroutinefunction(order_router.checkout_cart)
     assert not inspect.iscoroutinefunction(order_router.update_order_status)
+    # These also wait for Stripe, which can take half a minute.
+    assert not inspect.iscoroutinefunction(order_router.check_payment)
+    assert not inspect.iscoroutinefunction(order_router.stripe_webhook)
     assert not inspect.iscoroutinefunction(user_router.register_user)
 
 
@@ -34,7 +38,7 @@ def test_checkout_enqueue_failure_preserves_order_and_response(db_session: Sessi
         role="customer",
     )
     prod = Product(
-        name="Shirt", slug="shirt", price=Decimal("100"), currency="VND", is_active=True
+        name="Shirt", slug="shirt", price=20_000, currency="VND", is_active=True
     )
     db_session.add_all([user, prod])
     db_session.flush()
@@ -61,11 +65,16 @@ def test_checkout_enqueue_failure_preserves_order_and_response(db_session: Sessi
         customer_name="Cart User",
         customer_phone="0912345678",
         shipping_address="123 Street",
-        payment_method="vietqr",
+        payment_method="stripe",
     )
 
     resp = checkout_cart(
-        db_session, user, command, failing_queue, background_tasks=bg_tasks
+        db_session,
+        user,
+        command,
+        failing_queue,
+        background_tasks=bg_tasks,
+        gateway=FakeStripe(),
     )
     assert len(resp.orders) == 1
     order_id = resp.orders[0].id
@@ -109,8 +118,8 @@ def test_order_status_change_enqueue_failure_preserves_status(db_session: Sessio
         shipping_address="123 Street",
         total_amount=Decimal("100"),
         currency="VND",
-        status="pending",
-        payment_method="vietqr",
+        status="confirmed",
+        payment_method="cod",
     )
     db_session.add(order)
     db_session.flush()
@@ -135,7 +144,12 @@ def test_order_status_change_enqueue_failure_preserves_status(db_session: Sessio
 
     bg_tasks = BackgroundTasks()
     updated = change_order_status(
-        db_session, order.id, OrderStatus.PAID, failing_queue, background_tasks=bg_tasks
+        db_session,
+        order.id,
+        OrderStatus.PAID,
+        failing_queue,
+        background_tasks=bg_tasks,
+        gateway=FakeStripe(),
     )
     assert updated.status == "paid"
 
@@ -181,7 +195,7 @@ def test_background_callbacks_receive_scalar_ids_only(db_session: Session):
         username="cbuser", email="cbuser@test.com", password_hash="pw", role="customer"
     )
     prod = Product(
-        name="Jeans", slug="jeans", price=Decimal("200"), currency="VND", is_active=True
+        name="Jeans", slug="jeans", price=20_000, currency="VND", is_active=True
     )
     db_session.add_all([user, prod])
     db_session.flush()
@@ -206,10 +220,17 @@ def test_background_callbacks_receive_scalar_ids_only(db_session: Session):
         customer_name="CB User",
         customer_phone="0912345678",
         shipping_address="123 Street",
-        payment_method="vietqr",
+        payment_method="stripe",
     )
 
-    checkout_cart(db_session, user, command, mock_queue, background_tasks=bg_tasks)
+    checkout_cart(
+        db_session,
+        user,
+        command,
+        mock_queue,
+        background_tasks=bg_tasks,
+        gateway=FakeStripe(),
+    )
 
     # Check arguments in bg_tasks
     assert len(bg_tasks.tasks) == 1

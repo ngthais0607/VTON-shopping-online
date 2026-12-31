@@ -10,6 +10,7 @@ from sqlalchemy import (
     Integer,
     Numeric,
     String,
+    Text,
     UniqueConstraint,
 )
 from sqlalchemy.orm import relationship
@@ -144,14 +145,14 @@ class Payment(Base):
     id = Column(Integer, primary_key=True)
     order_id = Column(Integer, ForeignKey("orders.id"), nullable=False)
 
-    provider = Column(String(50), nullable=False, default="vietqr")
+    provider = Column(String(50), nullable=False)
     provider_transaction_id = Column(String(255), nullable=True)
 
     amount = Column(Numeric(12, 2), nullable=False)
     currency = Column(String(10), nullable=False, default="VND")
     status = Column(String(50), nullable=False, default="pending")
 
-    checkout_url = Column(String(1000), nullable=True)
+    checkout_url = Column(Text, nullable=True)
 
     paid_at = Column(DateTime, nullable=True)
 

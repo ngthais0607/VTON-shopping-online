@@ -148,7 +148,7 @@ def test_delete_variant_soft_deactivates_if_orders_exist(
         customer_name="Customer",
         customer_phone="0123456789",
         shipping_address="Address",
-        payment_method="vietqr",
+        payment_method="stripe",
         status=OrderStatus.PAID,
         total_amount=400000,
     )

@@ -3,9 +3,11 @@
 import { useEffect, useState, use, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { apiGet, apiPost, ApiError } from "@/lib/api";
-import { TrackingResponse } from "@/lib/types";
-import { AwaitingTransfer, TransferCode, TransferFields } from "@/components/store/vietqr-transfer";
-import { useVietQRDeadline } from "@/hooks/use-vietqr-deadline";
+import { openPaymentPage } from "@/lib/payment-page";
+import { getAdminStatus, PAYMENT_METHOD_LABELS } from "@/lib/order-status";
+import { CheckoutResponse, TrackingResponse } from "@/lib/types";
+import { AwaitingPayment, PaymentReceived } from "@/components/store/card-payment";
+import { usePaymentDeadline } from "@/hooks/use-payment-deadline";
 import { Header } from "../../components/Header";
 import { Footer } from "../../components/Footer";
 import { 
@@ -15,8 +17,7 @@ import {
   Check, 
   RefreshCw, 
   AlertCircle, 
-  Package, 
-  QrCode
+  Package
 } from "lucide-react";
 import { displayDate, formatCurrency } from "@/lib/utils";
 
@@ -29,21 +30,25 @@ function OrderTracking({ orderId }: { orderId: string }) {
   const router = useRouter();
 
   const [order, setOrder] = useState<TrackingResponse | null>(null);
-  const paymentClosed = useVietQRDeadline(order);
-  const awaitingTransfer = order?.status === "pending" && !paymentClosed;
+  const paymentClosed = usePaymentDeadline(order);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const currentRequest = useRef<symbol | null>(null);
   const [reordering, setReordering] = useState(false);
   const [reorderError, setReorderError] = useState<string | null>(null);
+  const reorderKey = useRef<string | null>(null);
 
   const reorder = async () => {
     setReordering(true);
     setReorderError(null);
+    // One key for every try: if only the answer was lost, trying again must not place a second order.
+    reorderKey.current ??= crypto.randomUUID();
     try {
-      const res = await apiPost<{ orders: { public_code: string }[] }>(`/orders/track/${orderId}/reorder`, {});
-      router.push(`/store/orders/${res.orders[0].public_code}`);
+      const res = await apiPost<CheckoutResponse>(`/orders/track/${orderId}/reorder`, {}, { "Idempotency-Key": reorderKey.current });
+      const code = res.orders[0].public_code!;
+      if (res.checkout_url) openPaymentPage(res.checkout_url, code);
+      else router.push(`/store/orders/${code}`);
     } catch (err) {
       setReorderError(err instanceof Error ? err.message : "Unable to place the order again.");
       setReordering(false);
@@ -98,7 +103,7 @@ function OrderTracking({ orderId }: { orderId: string }) {
         };
       case "pending":
         return {
-          label: paymentClosed ? "Payment window closed" : "Awaiting VietQR Payment",
+          label: paymentClosed ? "Payment window closed" : "Awaiting Payment",
           color: "bg-amber-50 text-amber-800 border-amber-200",
           icon: <Clock className="w-4 h-4 text-amber-700" style={{ animationDuration: "4s" }} />
         };
@@ -160,18 +165,9 @@ function OrderTracking({ orderId }: { orderId: string }) {
                 <button onClick={() => { setRefreshing(true); fetchTrackingData(); }} disabled={refreshing} aria-label="Refresh order status" title="Refresh order status" className="flex h-11 w-11 shrink-0 items-center justify-center border border-[#E8E3DB] bg-white text-[#1C1C1C] hover:border-[#1C1C1C] disabled:opacity-50"><RefreshCw className={"h-4 w-4 " + (refreshing ? "animate-spin" : "")} /></button>
               </div>
             </div>
-            {(order.status === "expired" || order.status === "cancelled") && order.payment_method === "vietqr" && <div className="mb-6 flex flex-wrap items-center gap-4 border border-[#E8E3DB] bg-white p-4 text-sm"><p className="min-w-0 flex-1 text-[#6B6761]">This order is no longer open for payment. You can place it again with the same items and details; stock and prices are checked again.</p><button onClick={reorder} disabled={reordering} className="min-h-11 bg-[#1C1C1C] px-5 text-xs font-medium uppercase tracking-widest text-white hover:opacity-90 disabled:opacity-50">{reordering ? "Placing…" : "Order again"}</button>{reorderError && <p role="alert" className="w-full text-xs text-red-700">{reorderError}</p>}</div>}
-            {awaitingTransfer && <div className="mb-6"><AwaitingTransfer expiresAt={order.expires_at} /></div>}
-            {order.status === "pending" && paymentClosed && <p role="status" className="mb-6 flex items-start gap-3 border border-amber-200 bg-amber-50 p-4 text-xs leading-6 text-amber-900">
-              <Clock className="mt-1 h-4 w-4 shrink-0" />
-              The payment deadline has passed. Do not transfer money. We are checking the order status.
-            </p>}
-            {awaitingTransfer && order.vietqr && <section className="mb-6 grid gap-8 border border-[#E8E3DB] bg-white p-5 sm:p-8 lg:grid-cols-[minmax(0,1fr)_320px]">
-              <div className="min-w-0"><div className="mb-4 flex items-center gap-2 text-[10px] uppercase tracking-[0.18em] text-[#1C1C1C]"><QrCode className="h-4 w-4" />VietQR Banking</div><h2 className="text-3xl font-medium tracking-tight" style={{ fontFamily: "var(--font-display)" }}>Bank transfer details</h2><p className="mb-6 mt-3 max-w-xl text-sm leading-7 text-[#6B6761]">Scan the code with your banking app, or copy these details. Keep the exact amount and payment memo. If your order is not marked as paid after the transfer, an administrator verifies it by hand.</p>
-                <TransferFields vietqr={order.vietqr} />
-              </div>
-              <TransferCode vietqr={order.vietqr} />
-            </section>}
+            {(order.status === "expired" || order.status === "cancelled") && order.payment_method !== "cod" && <div className="mb-6 flex flex-wrap items-center gap-4 border border-[#E8E3DB] bg-white p-4 text-sm"><p className="min-w-0 flex-1 text-[#6B6761]">{order.payment_status === "refunded" ? `This order was cancelled and your card payment of ${formatCurrency(order.total_amount, order.currency)} was refunded in full. Your bank may take 5 to 10 business days to show it.` : "This order is no longer open for payment."} You can place it again with the same items and details; stock and prices are checked again.</p><button onClick={reorder} disabled={reordering} className="min-h-11 bg-[#1C1C1C] px-5 text-xs font-medium uppercase tracking-widest text-white hover:opacity-90 disabled:opacity-50">{reordering ? "Placing…" : "Order again"}</button>{reorderError && <p role="alert" className="w-full text-xs text-red-700">{reorderError}</p>}</div>}
+            {order.payment_method === "stripe" && order.status === "pending" && <div className="mb-6"><AwaitingPayment order={order} onSettled={fetchTrackingData} /></div>}
+            {order.payment_method === "stripe" && order.status === "paid" && <div className="mb-6"><PaymentReceived order={order} /></div>}
             <section className="mb-6 border border-[#E8E3DB] bg-white p-5 sm:p-8">
               <div className="mb-7 flex items-center gap-3"><span className="font-mono text-xs text-[#1C1C1C]">01</span><h2 className="text-2xl font-medium tracking-tight" style={{ fontFamily: "var(--font-display)" }}>Order progress</h2></div>
               <ol className="grid gap-6 sm:grid-cols-4 sm:gap-5">{order.timeline.map(item => <li key={item.step} className="relative flex gap-4 sm:flex-col sm:gap-4">
@@ -188,12 +184,12 @@ function OrderTracking({ orderId }: { orderId: string }) {
                 </div>)}</div> : <div className="flex flex-wrap justify-between gap-3"><div><h3 className="font-medium">{order.product_name || "Order items"}</h3><p className="mt-2 text-xs text-[#6B6761]">Quantity: {order.quantity ?? 1}</p></div><span className="text-sm font-semibold">{formatCurrency(order.total_amount, order.currency)}</span></div>}
               </section>
               <aside className="min-w-0 border border-[#E8E3DB] bg-white">
-                {order.payment_status === "paid" && (
+                {["paid", "refunded"].includes(order.payment_status) && (
                   <div className="flex justify-between border-b border-[#E8E3DB] px-5 py-4 text-sm sm:px-7">
-                    <span>Payment</span><strong className="text-emerald-800">Paid</strong>
+                    <span>Payment</span><strong className={order.payment_status === "paid" ? "text-emerald-800" : undefined}>{getAdminStatus(order.payment_status).label}</strong>
                   </div>
                 )}
-                <div className="p-5 sm:p-7"><h2 className="mb-6 text-2xl font-medium tracking-tight" style={{ fontFamily: "var(--font-display)" }}>Order summary</h2><dl className="space-y-4 text-sm"><div className="flex flex-wrap justify-between gap-2"><dt className="text-[#6B6761]">Method</dt><dd className="font-medium">{order.payment_method === "cod" ? "Cash on delivery" : "VietQR Banking"}</dd></div><div className="flex flex-wrap items-end justify-between gap-3 border-t border-[#E8E3DB] pt-5"><dt className="font-medium">Total</dt><dd className="text-2xl font-semibold tracking-tight">{formatCurrency(order.total_amount, order.currency)}</dd></div></dl></div>
+                <div className="p-5 sm:p-7"><h2 className="mb-6 text-2xl font-medium tracking-tight" style={{ fontFamily: "var(--font-display)" }}>Order summary</h2><dl className="space-y-4 text-sm"><div className="flex flex-wrap justify-between gap-2"><dt className="text-[#6B6761]">Method</dt><dd className="font-medium">{PAYMENT_METHOD_LABELS[order.payment_method]}</dd></div><div className="flex flex-wrap items-end justify-between gap-3 border-t border-[#E8E3DB] pt-5"><dt className="font-medium">Total</dt><dd className="text-2xl font-semibold tracking-tight">{formatCurrency(order.total_amount, order.currency)}</dd></div></dl></div>
                 {(order.customer_name || order.customer_phone) && <div className="space-y-2 border-t border-[#E8E3DB] bg-[#FAF8F5] p-5 sm:p-7"><h3 className="mb-3 text-[10px] font-medium uppercase tracking-[0.18em] text-[#6B6761]">Recipient</h3><p className="break-words text-sm font-medium">{order.customer_name}</p><p className="text-sm text-[#6B6761]">{order.customer_phone}</p></div>}
               </aside>
             </div>

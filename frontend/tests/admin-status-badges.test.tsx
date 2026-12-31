@@ -67,6 +67,12 @@ describe('order states', () => {
   });
 });
 
+it.each([['stripe', 'Card'], ['cod', 'COD'], ['vietqr', 'VietQR transfer']] as const)('says how a %s order is paid', (payment_method, label) => {
+  state.orders = [{ ...orders[0], payment_method, payment_status: 'refunded' }];
+  render(<OrdersPage />);
+  expect(screen.getByText('Refunded').parentElement).toHaveTextContent(`${label} · Refunded`);
+});
+
 it('writes a payment problem as words, not as a code', () => {
   state.orders = [{ ...orders[0], payment_status: 'late_payment' }];
   render(<OrdersPage />);

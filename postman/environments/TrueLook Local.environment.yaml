@@ -10,5 +10,3 @@ values:
     value: ''
   - key: token
     value: ''
-  - key: webhook_secret
-    value: ''
